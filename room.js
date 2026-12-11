@@ -8,6 +8,8 @@ import {
 export const DEVICE_KEY = 'chanoma.v1.device';
 export const ROOM_KEY = 'chanoma.v1.room';
 export const SHELF_KEY = 'chanoma.v1.shelf';
+// 通知をやめると、まだ伝えられていない部屋のコード（出た・移った部屋）
+export const PUSH_STOP_KEY = 'chanoma.v1.pushstop';
 // 本棚の上限。60本・2MB（古いものから消す）
 export const SHELF_MAX_ITEMS = 60;
 export const SHELF_MAX_BYTES = 2 * 1024 * 1024;
@@ -304,11 +306,50 @@ export function createRoomClient(env = {}) {
   }
   const lostError = () => (removed ? REMOVED : LOST);
   // 部屋を離れるとき（出る・別の部屋へ移る）、前の部屋に、この端末の通知をやめると伝える。
-  // 離れた部屋の知らせが届き続けないようにするため。返事は待たない（通知を使っていなくても、サーバーは 200 を返す）
+  // 離れた部屋の知らせが届き続けないようにするため。圏外などで伝えられなかったときは、コードを端末に控えて、
+  // 同期のたびに送り直す（部屋を出たあとは、画面のボタンで止められないため）。通知を使っていなくても、サーバーは 200 を返す
+  let pushStops = (() => {
+    try {
+      const v = JSON.parse(read(PUSH_STOP_KEY) ?? '[]');
+      return Array.isArray(v) ? v.filter(isRoomCode).slice(-5) : [];
+    } catch {
+      return [];
+    }
+  })();
+  function savePushStops() {
+    if (pushStops.length) write(PUSH_STOP_KEY, JSON.stringify(pushStops));
+    else forget(PUSH_STOP_KEY);
+  }
   function stopPushFor(code) {
-    send('DELETE', `/api/room/${code}/push`, { timeoutMs: 5_000 });
+    if (!pushStops.includes(code)) pushStops = [...pushStops, code].slice(-5);
+    savePushStops();
+    flushPushStops();
+  }
+  let flushingStops = false;
+  async function flushPushStops() {
+    if (flushingStops || pushStops.length === 0) return;
+    flushingStops = true;
+    try {
+      for (const code of [...pushStops]) {
+        let r = await send('DELETE', `/api/room/${code}/push`, { timeoutMs: 5_000 });
+        // 部屋のコードが作り直されていたら、新しいコードで伝え直す
+        if (r.status === 409 && isRoomCode(r.data?.moved)) r = await send('DELETE', `/api/room/${r.data.moved}/push`, { timeoutMs: 5_000 });
+        // 伝えられた（200）か、もう部屋にいない・部屋がない（403・404）なら、控えから外す。つながらなければ、次の同期で続ける
+        if (r.status === 200 || r.status === 403 || r.status === 404) {
+          pushStops = pushStops.filter((c) => c !== code);
+          savePushStops();
+        } else if (r.status === 0) break;
+      }
+    } finally {
+      flushingStops = false;
+    }
   }
   function setRoom(code) {
+    // 入る部屋の、まだ伝えていない「やめる」は取り消す（入り直してから入れた通知を、あとで消さないため）
+    if (pushStops.includes(code)) {
+      pushStops = pushStops.filter((c) => c !== code);
+      savePushStops();
+    }
     if (rec && rec.code !== code) stopPushFor(rec.code);
     // 別の部屋へ切り替えるときは、前の部屋の未送信の投稿を持ち越さない（別の家族の部屋へ、ことばを送ってしまわないため）。
     // 投稿そのものは、この端末の保存に残っている
@@ -323,11 +364,14 @@ export function createRoomClient(env = {}) {
   // 部屋の入口には、どれも端末の鍵のハッシュを付けて送る（サーバーが、部屋に参加している端末かを確かめるため）。
   // 部屋のコードが作り直されていたら（409 と新しいコード）、新しいコードに移って、同じ問い合わせを1回だけ送り直す
   async function call(method, path, opts = {}) {
-    let r = await send(method, path, opts);
+    // 送る前のコードを持っておく（返事を待つあいだに作り直しで移っていても、送り直せるように）
     const old = rec?.code;
-    if (old && path.startsWith(`/api/room/${old}`) && r.status === 409 && isRoomCode(r.data?.moved)) {
-      moveRoom(r.data.moved);
-      r = await send(method, path.replace(`/api/room/${old}`, `/api/room/${rec.code}`), opts);
+    let r = await send(method, path, opts);
+    const moved = r.data?.moved;
+    if (old && rec && path.startsWith(`/api/room/${old}`) && r.status === 409 && isRoomCode(moved)) {
+      // ほかの問い合わせが先に移していれば、移し直さない。いまの部屋が移った先のときだけ送り直す（部屋を出た・別の部屋へ移ったときは送らない）
+      if (rec.code === old) moveRoom(moved);
+      if (rec.code === moved) r = await send(method, path.replace(`/api/room/${old}`, `/api/room/${moved}`), opts);
     }
     return r;
   }
@@ -531,6 +575,8 @@ export function createRoomClient(env = {}) {
       const r = await call('DELETE', `/api/room/${rec.code}/members/${id}`);
       return r.status === 200 ? { ok: true } : { ok: false, error: errorOf(r) };
     },
+    // 部屋を離れたときに伝えられなかった「通知をやめる」を、もう一度送る（部屋に入っていないときにも、画面が呼ぶ）
+    flushPushStops,
     // 通知の公開鍵と、この端末が通知を受けるか。{ ok, key（通知を使わないサーバーでは null）, on }
     async pushStatus() {
       if (!rec || lost) return { ok: false };
@@ -650,6 +696,7 @@ export function createRoomClient(env = {}) {
       const run = (async () => {
         const reason = unsupported();
         if (reason) return { ok: false, error: reason };
+        flushPushStops();
         const dropped = await flushPending();
         // 通信のあいだに部屋を出た・切り替えたときは、古い部屋の返事を、いまの部屋の状態に入れない
         if (rec !== mine) return { ok: false };

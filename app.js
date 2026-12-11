@@ -1553,6 +1553,8 @@ function renderRoom() {
   $('room-push').hidden = !pushReady;
   $('room-push').textContent = pushOn ? '知らせをやめる' : '番組ができたら知らせる';
   if (inRoom && !lost && pushSupported && pushFor !== rc.code()) refreshPush();
+  // 外された・見つからなくなったときは、通知の状態を忘れる（招待で入り直したら、確かめ直す）
+  if (lost) pushFor = '';
   if (!inRoom || lost) membersOpen = false;
   $('room-members-box').hidden = !membersOpen;
   $('room-members-open').setAttribute('aria-expanded', String(membersOpen));
@@ -2040,27 +2042,46 @@ $('room-leave').addEventListener('click', () => {
 });
 
 // 招待を送る。スマホの共有の画面が使えればそれで、使えなければコピーする
+// 共有の画面が開けなかったときに作っておいた招待（同じ部屋で、残りが1時間より長いときだけ、次に押したときに使う）
+let readyInvite = null;
+let inviting = false;
 $('room-share').addEventListener('click', async () => {
-  if (!roomOn()) return;
+  if (!roomOn() || inviting) return;
   play('tap');
-  // 招待は、押すたびにサーバーで作る（24時間で使えなくなる）
-  const made = await rc.invite();
-  if (!made.ok) {
-    play('error');
-    roomSay(made.error);
-    renderRoom();
-    return;
+  // 招待は、押すたびにサーバーで作る（24時間で使えなくなる）。
+  // ただし、前に作った招待が残っていれば、サーバーを待たずに使う（iPhone では、待ったあとだと共有の画面が開けないことがあるため）
+  let url;
+  if (readyInvite && readyInvite.code === rc.code() && readyInvite.expiresAt - Date.now() > 3_600_000) {
+    url = readyInvite.url;
+    readyInvite = null;
+  } else {
+    inviting = true;
+    const made = await rc.invite();
+    inviting = false;
+    if (!made.ok) {
+      play('error');
+      roomSay(made.error);
+      renderRoom();
+      return;
+    }
+    url = made.url;
+    readyInvite = { code: rc.code(), url, expiresAt: made.expiresAt };
   }
-  const url = made.url;
   const text = 'ちゃのまの、家族の部屋にさそいます。このリンクを開くと、部屋に入れます（24時間で使えなくなります）。';
   roomSay('');
   if (navigator.share) {
     try {
       await navigator.share({ title: 'ちゃのま', text, url });
+      readyInvite = null;
       return;
     } catch (e) {
       // 共有の画面を閉じただけなら、何もしない。ほかの失敗は、コピーに切り替える
       if (e?.name === 'AbortError') return;
+      // ボタンを押してから時間がたって、共有の画面を開かせてもらえなかったとき。作った招待を残して、もう一度押してもらう
+      if (e?.name === 'NotAllowedError' && readyInvite) {
+        roomSay('招待ができました。もう一度「家族に送る」を押すと、共有の画面が開きます。');
+        return;
+      }
     }
   }
   try {
@@ -2123,6 +2144,8 @@ async function refreshPush() {
   const code = rc.code();
   const r = await rc.pushStatus();
   pushChecking = false;
+  // 外されていたと分かったら、画面の文を新しくする
+  if (!r.ok && rc.isRemoved()) renderRoom();
   if (!r.ok || rc.code() !== code) return;
   pushFor = code;
   pushKey = r.key;
@@ -2191,7 +2214,10 @@ $('room-rotate').addEventListener('click', async () => {
   play('tap');
   const r = await rc.rotate();
   roomSay(r.ok ? '部屋のコードを作り直しました。新しく家族を招くときは、「家族に送る」で招待を送ってください。' : r.error);
-  if (r.ok) renderMembers();
+  if (r.ok) {
+    renderRoom();
+    renderMembers();
+  }
 });
 
 // ---- つなぐ ----
@@ -2354,3 +2380,5 @@ openedByLink();
 if ('serviceWorker' in navigator && window.isSecureContext) {
   navigator.serviceWorker.register('/sw.js').catch(() => {});
 }
+// 前に部屋を出たとき、圏外で伝えられなかった「通知をやめる」を送り直す
+rc.flushPushStops();

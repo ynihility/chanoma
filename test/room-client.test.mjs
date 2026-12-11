@@ -5,7 +5,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
-  DEVICE_KEY, ROOM_KEY, SHELF_KEY, SHELF_MAX_ITEMS, SHELF_MAX_BYTES,
+  DEVICE_KEY, ROOM_KEY, SHELF_KEY, PUSH_STOP_KEY, SHELF_MAX_ITEMS, SHELF_MAX_BYTES,
   parseInvite, parseJoin, hasInvite, inviteLink, shiftDate, datesToOffer, datesToFetch, chunk, fitShelf,
   normalizeShelfItem, programForOffer, loadShelf, loadRoomRecord, checkRoomProgram,
   loadDeviceKey, hashDeviceKey, createRoomClient, deviceDay,
@@ -1419,4 +1419,36 @@ test('部屋を離れるとき: 別の部屋へ移る・部屋を出るときは
   client.leave();
   await new Promise((r) => setTimeout(r, 20));
   assert.deepEqual(deletes(), [`/api/room/${CODE}/push`, `/api/room/${OTHER}/push`]);
+});
+
+test('通知をやめる: 圏外で伝えられなければ控えて、つながったら送る。作り直されていれば新しいコードへ。入り直した部屋の分は取り消す', async () => {
+  let online = false;
+  let movedTo = null;
+  const server = fakeServer(({ method, path }) => {
+    if (method === 'DELETE' && !online) return 'network';
+    if (method === 'DELETE' && movedTo && path.startsWith(`/api/room/${CODE}/`)) return { status: 409, body: { error: 'x', moved: movedTo } };
+    return okSync();
+  });
+  const { client, storage } = newClient(server);
+  await client.enter(CODE);
+  client.leave();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(JSON.parse(storage.getItem(PUSH_STOP_KEY)), [CODE]);
+  // 別の端末として作り直すのと同じ: 次に起動したときも控えが読み戻せる
+  const again = createRoomClient({ storage, fetch: server.fetch, subtle: crypto.webcrypto.subtle, randomValues: (a) => crypto.getRandomValues(a), origin: 'https://chanoma.example' });
+  online = true;
+  movedTo = OTHER;
+  await again.flushPushStops();
+  const deletes = server.calls.filter((c) => c.method === 'DELETE').map((c) => c.path);
+  assert.deepEqual(deletes.slice(-2), [`/api/room/${CODE}/push`, `/api/room/${OTHER}/push`]);
+  assert.equal(storage.getItem(PUSH_STOP_KEY), null);
+  // 出たあと、伝える前に同じ部屋へ入り直したら、控えは消す（入り直してから入れた通知を消さないため）
+  online = false;
+  movedTo = null;
+  await again.enter(OTHER);
+  again.leave();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(JSON.parse(storage.getItem(PUSH_STOP_KEY)), [OTHER]);
+  await again.enter(OTHER);
+  assert.equal(storage.getItem(PUSH_STOP_KEY), null);
 });
