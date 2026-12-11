@@ -3,3 +3,9 @@ node_modules/
 .env.*
 !.env.example
 .claude/
+# 部屋の保存先（SQLite）と、Android の署名鍵は、リポジトリに入れない
+*.db
+*.db-wal
+*.db-shm
+*.jks
+*.keystore

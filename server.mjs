@@ -13,6 +13,7 @@ import {
   cleanPosts, cleanPost, cleanDate, checkNews, checkPostWords, checkShelfProgram, isRoomCode, isDeviceHash, isDateKey,
 } from './safe.js';
 import { iconPng } from './icon.mjs';
+import { openStore } from './store.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // 公開の形かどうか。公開では、ほかの端末（家族のスマホ）から届くように 0.0.0.0 で待ち受ける。
@@ -581,7 +582,27 @@ function clientIp(req) {
   return req.socket.remoteAddress ?? 'unknown';
 }
 
+// 部屋の保存先。CHANOMA_DB（SQLite のファイルの場所）を指定したときだけ、変わるたびに書き、起動のときに読み戻す。
+// 指定がなければ store は null で、部屋はメモリだけに置く（サーバーが止まると忘れる）
+const store = await openStore(process.env.CHANOMA_DB);
 const rooms = new Map();
+if (store) {
+  for (const [code, saved] of store.load().rooms) {
+    // 保存した中身に、足りない項目があっても動くように、決まった形にそろえる。作りかけの番組（generating）は持ち越さない
+    rooms.set(code, {
+      code,
+      posts: Array.isArray(saved.posts) ? saved.posts : [],
+      programs: saved.programs,
+      generating: null,
+      tries: saved.tries ?? { day: '', count: 0 },
+      touchedAt: Number(saved.touchedAt) || now(),
+      lastAt: Number(saved.lastAt) || 0,
+    });
+  }
+  console.log(`[store] 保存してある部屋を ${rooms.size} 室読み戻しました`);
+}
+// 部屋の、番組以外の中身を保存する（保存先がないときは何もしない）
+const saveRoom = (room) => store?.saveRoom(room.code, room);
 const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 // 部屋のコード。英数字22字（62文字から22字で約131ビット）を、暗号用の乱数から作る。
 // 256 は 62 で割り切れないので、偏りが出ないように、248（= 62 × 4）以上の値は捨てて引き直す
@@ -610,6 +631,7 @@ function evictStaleRooms() {
     const ttl = room.lastAt === 0 && room.programs.size === 0 ? Math.min(EMPTY_ROOM_TTL_MS, ROOM_TTL_MS) : ROOM_TTL_MS;
     if (t - room.touchedAt > ttl) {
       rooms.delete(code);
+      store?.deleteRoom(code);
       count++;
     }
   }
@@ -626,6 +648,8 @@ function sweep() {
     const before = room.posts.length;
     room.posts = room.posts.filter((e) => e.day >= today);
     oldPosts += before - room.posts.length;
+    // 消した投稿は、保存先からも消す
+    if (room.posts.length !== before) saveRoom(room);
   }
   purgeHits(roomCreateHits, DAY_MS);
   purgeHits(roomCreateAllHits, HOUR_MS);
@@ -664,12 +688,15 @@ const todaysPosts = (room, today) => room.posts.filter((e) => e.day === today);
 
 // 番組を部屋に置く。部屋の上限（30本）に達していたら、いちばん古い日付のものを捨てる
 // （きょうの番組が作れなくならないように。差し出された番組のときは、呼ぶ前に断っている）
+// 保存先があれば、保存先の番組も同じように入れ替える
 function storeProgram(room, date, program) {
   if (!room.programs.has(date) && room.programs.size >= MAX_PROGRAMS_PER_ROOM) {
     const oldest = [...room.programs.keys()].sort()[0];
     room.programs.delete(oldest);
+    store?.deleteProgram(room.code, oldest);
   }
   room.programs.set(date, program);
+  store?.saveProgram(room.code, date, program);
 }
 
 // POST /api/room: 部屋を作り、コードを返す
@@ -686,7 +713,9 @@ async function createRoom(req, res, ip) {
   if (rooms.size >= MAX_ROOMS) throw new PublicError(429, 'いま、新しい部屋を作れません。しばらくしてから、もう一度お試しください。');
   let code = newRoomCode();
   while (rooms.has(code)) code = newRoomCode();
-  rooms.set(code, { posts: [], programs: new Map(), generating: null, tries: { day: '', count: 0 }, touchedAt: now(), lastAt: 0 });
+  const room = { code, posts: [], programs: new Map(), generating: null, tries: { day: '', count: 0 }, touchedAt: now(), lastAt: 0 };
+  rooms.set(code, room);
+  saveRoom(room);
   addHit(roomCreateHits, ip, DAY_MS);
   addHit(roomCreateAllHits, 'all', HOUR_MS);
   console.log(`[room] 部屋を作りました（${shortCode(code)}、いま ${rooms.size} 室）`);
@@ -743,6 +772,7 @@ async function addPost(req, code, res) {
   const entry = { post: cleaned.post, key: device, at, day: today };
   room.posts.push(entry);
   touchRoom(room);
+  saveRoom(room);
   sendJson(res, 200, { post: publicPost(entry), count: room.posts.length });
 }
 
@@ -757,6 +787,7 @@ function deletePost(req, code, id, res) {
   if (index < 0) throw new PublicError(404, '投稿が見つかりません。');
   if (!sameKey(room.posts[index].key, device)) throw new PublicError(403, 'この投稿は、送った端末からだけ消せます。');
   room.posts.splice(index, 1);
+  saveRoom(room);
   sendJson(res, 200, { ok: true });
 }
 
@@ -801,6 +832,7 @@ async function makeRoomNews(req, code, res) {
     if (!takeRateSlot()) throw new PublicError(429, RATE_LIMITED);
     // 全体の枠を取れた時点で、問い合わせを始めたことになる。成功でも失敗でも、この試行は数える
     room.tries.count++;
+    saveRoom(room);
     gen = { day: today, waiters: 0, done: false, abort: new AbortController(), promise: null };
     inFlight++;
     gen.promise = (async () => {
@@ -815,6 +847,7 @@ async function makeRoomNews(req, code, res) {
         };
         storeProgram(room, today, program);
         touchRoom(room);
+        saveRoom(room);
         console.log(`[room] きょうの番組を置きました（${shortCode(code)}、${data.posts.length}件）`);
         return program;
       } finally {
@@ -861,6 +894,7 @@ async function putShelf(req, code, date, res) {
   }
   storeProgram(room, date, { ...checked.program, source: 'device' });
   touchRoom(room);
+  saveRoom(room);
   sendJson(res, 200, { ok: true });
 }
 
