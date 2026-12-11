@@ -2031,8 +2031,7 @@ $('room-create').addEventListener('click', async () => {
 $('room-leave').addEventListener('click', () => {
   if (!confirm('部屋を出ますか？\n部屋のコードを忘れます。もう一度入るには、招待のリンクかコードが要ります。投稿と本棚は、この端末に残ります。')) return;
   play('tap');
-  // 出た部屋の通知が届き続けないよう、通知をやめると伝える（返事は待たない。送り先は、出る前の部屋のコードで決まる）
-  if (pushOn) rc.pushOff().catch(() => {});
+  // 出た部屋の通知をやめると伝えるのは、rc.leave() がする
   pushOn = false;
   pushFor = '';
   rc.leave();

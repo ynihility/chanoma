@@ -303,7 +303,13 @@ export function createRoomClient(env = {}) {
     removed = true;
   }
   const lostError = () => (removed ? REMOVED : LOST);
+  // 部屋を離れるとき（出る・別の部屋へ移る）、前の部屋に、この端末の通知をやめると伝える。
+  // 離れた部屋の知らせが届き続けないようにするため。返事は待たない（通知を使っていなくても、サーバーは 200 を返す）
+  function stopPushFor(code) {
+    send('DELETE', `/api/room/${code}/push`, { timeoutMs: 5_000 });
+  }
   function setRoom(code) {
+    if (rec && rec.code !== code) stopPushFor(rec.code);
     // 別の部屋へ切り替えるときは、前の部屋の未送信の投稿を持ち越さない（別の家族の部屋へ、ことばを送ってしまわないため）。
     // 投稿そのものは、この端末の保存に残っている
     // 前の部屋が見つからなくなっていたときだけ、その部屋の投稿日の控えを持っていく（requeue が使う）
@@ -582,6 +588,7 @@ export function createRoomClient(env = {}) {
     },
     // 部屋を出る（コードを忘れる）。投稿と本棚は、この端末に残す
     leave() {
+      if (rec) stopPushFor(rec.code);
       rec = null;
       carryDays = newDays();
       resetRoomState();

@@ -1151,7 +1151,7 @@ test('enter: 404 のときだけ notFound:true。圏外や不調には付けな�
   assert.equal('notFound' in off, false);
 });
 
-test('待ち時間: create と enter は60秒、ほかの通信は15秒', async () => {
+test('待ち時間: create と enter は60秒、ほかの通信は15秒（部屋を離れるときの通知の取り消しは5秒）', async () => {
   const given = [];
   const realTimeout = AbortSignal.timeout;
   // AbortSignal.timeout に渡された長さを記録する（信号そのものからは、長さが読めないため）
@@ -1166,7 +1166,8 @@ test('待ち時間: create と enter は60秒、ほかの通信は15秒', async 
     assert.deepEqual(given, [60_000]);
     given.length = 0;
     await client.enter(OTHER);
-    assert.deepEqual(given, [60_000]);
+    // 別の部屋へ移るときは、前の部屋に通知をやめると伝える（返事を待たないので、5秒）
+    assert.deepEqual(given, [60_000, 5_000]);
     given.length = 0;
     await client.sync();
     assert.deepEqual(given, [15_000]);
@@ -1403,4 +1404,19 @@ test('通知を受ける・やめる: https の送り先だけを PUT で送る�
   assert.deepEqual(put.body, { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
   assert.deepEqual(await client.pushOff(), { ok: true });
   assert.equal(server.calls.at(-1).method, 'DELETE');
+});
+
+test('部屋を離れるとき: 別の部屋へ移る・部屋を出るときは、前の部屋に通知をやめると伝える。同じ部屋に入り直すときは伝えない', async () => {
+  const server = fakeServer(({ path }) => (path === '/api/room/join' ? { status: 200, body: { code: OTHER } } : okSync()));
+  const { client } = newClient(server);
+  await client.enter(CODE);
+  await client.enter(CODE);
+  const deletes = () => server.calls.filter((c) => c.method === 'DELETE').map((c) => c.path);
+  assert.deepEqual(deletes(), []);
+  assert.deepEqual(await client.join(INVITE), { ok: true });
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(deletes(), [`/api/room/${CODE}/push`]);
+  client.leave();
+  await new Promise((r) => setTimeout(r, 20));
+  assert.deepEqual(deletes(), [`/api/room/${CODE}/push`, `/api/room/${OTHER}/push`]);
 });
