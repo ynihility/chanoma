@@ -80,7 +80,7 @@ The public form serves the app and the room API only. It does **not** serve the 
 | `CHANOMA_ROOMS_PER_HOUR` | optional, default 20. How many rooms the whole server may create in an hour, whatever the IP. Above that, creating a room returns 429 |
 | `CHANOMA_LOG_XFF` | optional, not set by default. When set to `1`, the server logs how many values `X-Forwarded-For` has, for the first 5 requests only (the IP values themselves are not logged). For checking the hop count |
 | `ANTHROPIC_API_KEY` | type it yourself into the host's environment-variable screen. Do not put it in the repository or give it to a tool |
-| `CHANOMA_DB` | optional. The path of a SQLite file, for example `/var/data/chanoma.db`. Rooms, posts, programs and devices are then kept when the server restarts. Needs Node.js 22.13 or later (`node:sqlite`) and a disk that the host keeps (on Render, a persistent disk, which the free tier does not have). Without it, rooms live in memory as before |
+| `CHANOMA_DB` | optional. The path of a SQLite file, for example `/var/data/chanoma.db`. Rooms, posts, programs and devices are then kept when the server restarts. Uses Node.js's built-in `node:sqlite` (checked only with v24.15.0; the oldest version that works was not checked) and needs a disk that the host keeps across restarts (on Render, a persistent disk; which plans offer one and what it costs was not checked). Without it, rooms live in memory as before |
 | `CHANOMA_VAPID_PUBLIC`, `CHANOMA_VAPID_PRIVATE`, `CHANOMA_VAPID_SUBJECT` | optional, for notifications. Run `node vapid-keys.mjs` once in your own terminal and type the two keys into the host's environment-variable screen. `CHANOMA_VAPID_SUBJECT` is a contact address such as `mailto:you@example.com`. Never put the private key in the repository or give it to a tool. If one is missing or the two keys do not pair, the server starts without notifications and logs only the variable name |
 
 Behind a proxy, the server takes the client IP for its per-IP limits from `X-Forwarded-For`, counting `CHANOMA_TRUSTED_HOPS` values from the right (default 1; set it to the number of proxies in front of the server; on Render's free tier the header held 3 values for a request that sent none, on 2026-11-04, so this deployment sets 3, and which value is the real client was not directly checked). Values a client prepends to that header are ignored, but if the hop count is wrong the per-IP limits (5 rooms a day, 60 reads and 60 writes a minute) can be bypassed or shared, so treat them as a guide. The caps that protect the cost do not depend on the IP: the shared program limits (10 a minute, 100 a day, 3 at once, 3 tries per room per day) and the server-wide room-creation limit (`CHANOMA_ROOMS_PER_HOUR`, default 20 an hour).
@@ -125,7 +125,7 @@ Nothing here makes the service completely private. Please post only what your fa
 
 ## What is done, and what is not
 
-**Done and checked on the author's machine:** rooms, invite links that expire, the device list with removal and new room codes, saving rooms to SQLite, posts with cards and an optional line, stamps, the tea room, the level and the sending animation, the 7 p.m. program with Tele-kichi, the shelf, a built-in sample program that works without an API key, the server-side checks of Claude's reply, and the automated tests (`node --test`, 609 tests passing).
+**Done and checked on the author's machine:** rooms, invite links that expire, the device list with removal and new room codes, saving rooms to SQLite, posts with cards and an optional line, stamps, the tea room, the level and the sending animation, the 7 p.m. program with Tele-kichi, the shelf, a built-in sample program that works without an API key, the server-side checks of Claude's reply, and the automated tests (`node --test`, 610 tests passing).
 
 **Not built on purpose:** read receipts, nagging, rankings, public pages, and health or loneliness claims.
 
@@ -276,7 +276,7 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 | `CHANOMA_ROOMS_PER_HOUR` | 任意。既定 20。サーバー全体で、1時間に作れる部屋の数です。IP に頼りません。超えると、部屋を作る要求は 429 を返します |
 | `CHANOMA_LOG_XFF` | 任意。ふだんは設定しません。`1` にすると、最初の5リクエストだけ、`X-Forwarded-For` の値の数を記録します（IP の値は記録しません）。段数の確認用です |
 | `ANTHROPIC_API_KEY` | 置き場所の環境変数の画面に、自分で入力します。リポジトリに入れたり、道具に渡したりしないでください |
-| `CHANOMA_DB` | 任意。SQLite のファイルの場所。例: `/var/data/chanoma.db`。サーバーを起動し直しても、部屋・投稿・番組・端末が残ります。Node.js 22.13 以降（`node:sqlite`）と、置き場所が消さないディスク（Render では有料の Persistent Disk。無料枠にはありません）が要ります。設定しなければ、これまでどおりメモリに置きます |
+| `CHANOMA_DB` | 任意。SQLite のファイルの場所。例: `/var/data/chanoma.db`。サーバーを起動し直しても、部屋・投稿・番組・端末が残ります。Node.js に入っている `node:sqlite` を使います（v24.15.0 でだけ確かめました。どの版から動くかは確かめていません）。起動し直しても置き場所が消さないディスクが要ります（Render では Persistent Disk。どのプランで使えるか、費用はいくらかは確かめていません）。設定しなければ、これまでどおりメモリに置きます |
 | `CHANOMA_VAPID_PUBLIC`・`CHANOMA_VAPID_PRIVATE`・`CHANOMA_VAPID_SUBJECT` | 任意。通知に使います。自分のターミナルで `node vapid-keys.mjs` を1回実行し、出た2つの鍵を、置き場所の環境変数の画面に自分で入力します。`CHANOMA_VAPID_SUBJECT` は連絡先です（例: `mailto:you@example.com`）。秘密鍵は、リポジトリに入れたり、道具に渡したりしないでください。どれかが足りないときや、2つの鍵が組になっていないときは、通知なしで起動し、記録には変数の名前だけを出します |
 
 プロキシの後ろでは、IP ごとの上限に使うクライアントの IP を、`X-Forwarded-For` の右から `CHANOMA_TRUSTED_HOPS` 番目（既定 1。サーバーの前にある中継の数を入れます。Render の無料枠では、2026年11月4日に、ヘッダーを付けずに送った通信で、ヘッダーに3つの値が入っていました。そのため、この置き場所では 3 にしています。3つのうちどれが本当のお客さんの IP かは、直接は確かめていません）から取ります。送る側がこのヘッダーの先頭に足した値は無視しますが、段数の設定が違うと IP ごとの上限（1日5部屋、1分60回の読み書き）は回避や共有が起こりうるので、目安と考えてください。費用を守る上限は IP に頼りません。全体の番組の枠（1分10回、1日100回、同時3つ、部屋ごと1日3回）と、サーバー全体の部屋作成の上限（`CHANOMA_ROOMS_PER_HOUR`、既定1時間20室）です。
@@ -321,7 +321,7 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 
 ## できていること、まだのこと
 
-**できていて、作者のパソコンで確かめたもの:** 部屋、期限つきの招待リンク、参加している端末の一覧と取り消し、部屋のコードの作り直し、SQLite への保存、札と任意のひとこと付きの投稿、スタンプ、茶の間、レベルと送っている間の見せ方、司会テレ吉の夜7時の番組、本棚、API キーなしで動く内蔵の見本の番組、Claude の返事のサーバーでの検査、自動テスト（`node --test`、609 件が通っています）。
+**できていて、作者のパソコンで確かめたもの:** 部屋、期限つきの招待リンク、参加している端末の一覧と取り消し、部屋のコードの作り直し、SQLite への保存、札と任意のひとこと付きの投稿、スタンプ、茶の間、レベルと送っている間の見せ方、司会テレ吉の夜7時の番組、本棚、API キーなしで動く内蔵の見本の番組、Claude の返事のサーバーでの検査、自動テスト（`node --test`、610 件が通っています）。
 
 **あえて作っていないもの:** 既読の表示、催促、ランキング、公開のページ、健康効果や孤独の解消をうたう表現。
 
