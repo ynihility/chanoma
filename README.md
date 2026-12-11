@@ -125,7 +125,7 @@ Nothing here makes the service completely private. Please post only what your fa
 
 ## What is done, and what is not
 
-**Done and checked on the author's machine:** rooms, invite links that expire, the device list with removal and new room codes, saving rooms to SQLite, posts with cards and an optional line, stamps, the tea room, the level and the sending animation, the 7 p.m. program with Tele-kichi, the shelf, a built-in sample program that works without an API key, the server-side checks of Claude's reply, and the automated tests (`node --test`, 610 tests passing).
+**Done and checked on the author's machine:** rooms, invite links that expire, the device list with removal and new room codes, saving rooms to SQLite, posts with cards and an optional line, stamps, the tea room, the level and the sending animation, the 7 p.m. program with Tele-kichi, the shelf, a built-in sample program that works without an API key, the server-side checks of Claude's reply, and the automated tests (`node --test`, 612 tests passing).
 
 **Not built on purpose:** read receipts, nagging, rankings, public pages, and health or loneliness claims.
 
@@ -321,7 +321,7 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 
 ## できていること、まだのこと
 
-**できていて、作者のパソコンで確かめたもの:** 部屋、期限つきの招待リンク、参加している端末の一覧と取り消し、部屋のコードの作り直し、SQLite への保存、札と任意のひとこと付きの投稿、スタンプ、茶の間、レベルと送っている間の見せ方、司会テレ吉の夜7時の番組、本棚、API キーなしで動く内蔵の見本の番組、Claude の返事のサーバーでの検査、自動テスト（`node --test`、610 件が通っています）。
+**できていて、作者のパソコンで確かめたもの:** 部屋、期限つきの招待リンク、参加している端末の一覧と取り消し、部屋のコードの作り直し、SQLite への保存、札と任意のひとこと付きの投稿、スタンプ、茶の間、レベルと送っている間の見せ方、司会テレ吉の夜7時の番組、本棚、API キーなしで動く内蔵の見本の番組、Claude の返事のサーバーでの検査、自動テスト（`node --test`、612 件が通っています）。
 
 **あえて作っていないもの:** 既読の表示、催促、ランキング、公開のページ、健康効果や孤独の解消をうたう表現。
 

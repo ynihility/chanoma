@@ -22,7 +22,7 @@ async function freePort() {
   return port;
 }
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
-const FAKE_PORT = await freePort();
+let FAKE_PORT = 0;
 const APP_PORT = await freePort();
 const BASE = `http://127.0.0.1:${APP_PORT}`;
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
@@ -62,7 +62,9 @@ const fake = http.createServer((req, res) => {
     res.end(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(newsFor(sent)) }], usage: { output_tokens: 10 } }));
   });
 });
-await new Promise((r) => fake.listen(FAKE_PORT, '127.0.0.1', r));
+// 偽の Claude は、空いている番号を OS に選ばせて待ち受ける（番号を調べてから待ち受けると、ほかのテストのファイルに取られることがあるため）
+await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+FAKE_PORT = fake.address().port;
 test.after(() => fake.close());
 
 // サーバーを起動し、「待ち受けています」が出るまで待つ
@@ -87,7 +89,11 @@ async function startApp(env) {
   child.stderr.on('data', (d) => (app.log += d));
   const until = Date.now() + 10_000;
   while (!app.log.includes('待ち受けています')) {
-    if (Date.now() > until || child.exitCode !== null) throw new Error(`起動しませんでした: ${app.log.slice(-400)}`);
+    if (Date.now() > until || child.exitCode !== null) {
+      // 子が残ると、このテストのファイルが終わらなくなるので、止めてから知らせる
+      child.kill();
+      throw new Error(`起動しませんでした: ${app.log.slice(-400)}`);
+    }
     await wait(50);
   }
   return app;

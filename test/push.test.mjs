@@ -144,10 +144,10 @@ const fakePush = http.createServer((req, res) => {
   req.on('end', async () => {
     const name = req.url.slice(3);
     pushed.push({ name, method: req.method, headers: req.headers, body: Buffer.concat(chunks) });
-    const { status = 201, delayMs = 0 } = pushReply.get(name) ?? {};
+    const { status = 201, delayMs = 0, location } = pushReply.get(name) ?? {};
     if (delayMs) await wait(delayMs);
     if (!res.destroyed) {
-      res.writeHead(status);
+      res.writeHead(status, location ? { location } : {});
       res.end();
     }
     replied++;
@@ -177,7 +177,11 @@ async function startApp(env = {}, port) {
   child.stderr.on('data', (d) => (app.log += d));
   const until = Date.now() + 10_000;
   while (!app.log.includes('待ち受けています')) {
-    if (Date.now() > until || child.exitCode !== null) throw new Error(`起動しませんでした: ${app.log.slice(-400)}`);
+    if (Date.now() > until || child.exitCode !== null) {
+      // 子が残ると、このテストのファイルが終わらなくなるので、止めてから知らせる
+      child.kill();
+      throw new Error(`起動しませんでした: ${app.log.slice(-400)}`);
+    }
     await wait(50);
   }
   app.stop = async () => {
@@ -279,9 +283,34 @@ test('送り先が遅くても、番組の返事は待たせない。410 の送�
     assert.deepEqual(pushed.map((p) => p.name).sort(), ['gone2', 'slow2']);
     assert.equal((await app.call('GET', `/api/room/${code}/push`, undefined, gone)).json.on, false);
     assert.equal((await app.call('GET', `/api/room/${code}/push`, undefined, slow)).json.on, true);
+    assert.ok(!app.log.includes(KEYS.privateKey));
+    assert.ok(!app.log.includes('/p/gone2') && !app.log.includes('/p/slow2'));
     // 遅い答えが終わるまで待ってから止める
     const until = Date.now() + 6000;
     while (replied < 2 && Date.now() < until) await wait(50);
+  } finally {
+    await app.stop();
+  }
+});
+
+test('頼んだのが招待で入った端末でも、その端末には送らない。転送はたどらない。401 の送り先は忘れる', async () => {
+  const app = await startApp();
+  try {
+    pushed.length = 0;
+    replied = 0;
+    const [owner, guest, moved, stale] = [newDevice(), newDevice(), newDevice(), newDevice()];
+    pushReply.set('redir3', { status: 302, location: pushTo('target3') });
+    pushReply.set('stale3', { status: 401 });
+    const code = await roomWith(app, owner, [guest, moved, stale]);
+    for (const [d, name] of [[owner, 'owner3'], [guest, 'guest3'], [moved, 'redir3'], [stale, 'stale3']]) await app.call('PUT', `/api/room/${code}/push`, { endpoint: pushTo(name) }, d);
+    await app.call('POST', `/api/room/${code}/posts`, { post: A, device: guest }, guest);
+    assert.equal((await app.call('POST', `/api/room/${code}/news`, {}, guest)).status, 200);
+    const until = Date.now() + 5000;
+    while (replied < 3 && Date.now() < until) await wait(20);
+    await wait(300);
+    assert.deepEqual(pushed.map((p) => p.name).sort(), ['owner3', 'redir3', 'stale3']);
+    assert.equal((await app.call('GET', `/api/room/${code}/push`, undefined, stale)).json.on, false);
+    assert.equal((await app.call('GET', `/api/room/${code}/push`, undefined, owner)).json.on, true);
   } finally {
     await app.stop();
   }

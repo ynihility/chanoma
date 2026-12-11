@@ -16,7 +16,7 @@ async function freePort() {
   await new Promise((r) => s.close(r));
   return port;
 }
-const FAKE_PORT = await freePort();
+let FAKE_PORT = 0;
 const APP_PORT = await freePort();
 const FAKE_KEY = 'FAKE_TEST_KEY_NOT_A_REAL_KEY';
 
@@ -55,7 +55,9 @@ const fake = http.createServer((req, res) => {
 
 let app = null;
 before(async () => {
-  await new Promise((r) => fake.listen(FAKE_PORT, '127.0.0.1', r));
+  // 偽の Claude は、空いている番号を OS に選ばせて待ち受ける（番号を調べてから待ち受けると、ほかのテストのファイルに取られることがあるため）
+  await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+  FAKE_PORT = fake.address().port;
   const child = spawn('node', ['server.mjs'], {
     cwd: ROOT,
     env: {

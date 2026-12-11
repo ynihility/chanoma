@@ -44,7 +44,11 @@ async function startServer(env = {}) {
   const until = Date.now() + 10_000;
   while (!app.log.includes('待ち受けています')) {
     if (child.exitCode !== null) throw new Error(`サーバーが起動の前に止まりました: ${app.log.slice(-300)}`);
-    if (Date.now() > until) throw new Error(`サーバーが起動しませんでした: ${app.log.slice(-300)}`);
+    if (Date.now() > until) {
+      // 子が残ると、このテストのファイルが終わらなくなるので、止めてから知らせる
+      child.kill();
+      throw new Error(`サーバーが起動しませんでした: ${app.log.slice(-300)}`);
+    }
     await wait(50);
   }
   app.stop = async () => {
@@ -213,6 +217,11 @@ test('コードの作り直し: 作った端末だけ。古いコードは参加
   const third = r.json.code;
   r = await app.call('GET', `/api/room/${code}`, undefined, member);
   assert.equal(r.json.moved, third);
+  // 作り直しは、1つの端末で1日5回まで（古いコードの記録を増やし続けられないように）
+  let at = third;
+  for (let i = 0; i < 3; i++) at = (await app.call('POST', `/api/room/${at}/rotate`, {}, owner)).json.code;
+  r = await app.call('POST', `/api/room/${at}/rotate`, {}, owner);
+  assert.equal(r.status, 429, r.text);
   await app.stop();
 });
 
