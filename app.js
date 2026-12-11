@@ -2142,3 +2142,9 @@ function openedByLink() {
 }
 window.addEventListener('hashchange', openedByLink);
 openedByLink();
+
+// ホーム画面から電波なしでも開けるように、Service Worker を入れる。https か localhost でしか使えないので、
+// 使えない環境や、入れるのに失敗したときは、何もせず今までどおり動かす
+if ('serviceWorker' in navigator && window.isSecureContext) {
+  navigator.serviceWorker.register('/sw.js').catch(() => {});
+}

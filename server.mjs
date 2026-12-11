@@ -12,6 +12,7 @@ import {
   CORNERS, FEATURES, REASONS, MAX_POSTS, MAX_PROGRAM_BYTES,
   cleanPosts, cleanPost, cleanDate, checkNews, checkPostWords, checkShelfProgram, isRoomCode, isDeviceHash, isDateKey,
 } from './safe.js';
+import { iconPng } from './icon.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // 公開の形かどうか。公開では、ほかの端末（家族のスマホ）から届くように 0.0.0.0 で待ち受ける。
@@ -41,6 +42,9 @@ const STATIC_FILES = {
   '/room.js': ['room.js', 'text/javascript; charset=utf-8'],
   '/level.js': ['level.js', 'text/javascript; charset=utf-8'],
   '/chanoma-room.js': ['chanoma-room.js', 'text/javascript; charset=utf-8'],
+  // ホーム画面に置くための部品（PWA）。Service Worker は、サイト全体を受け持てるよう、いちばん上の場所から配る
+  '/manifest.webmanifest': ['manifest.webmanifest', 'application/manifest+json; charset=utf-8'],
+  '/sw.js': ['sw.js', 'text/javascript; charset=utf-8'],
   // 同梱フォントと、そのライセンス全文（OFL では、フォントと一緒にライセンスを配る決まり）
   '/fonts/ReggaeOne-Regular.ttf': ['fonts/ReggaeOne-Regular.ttf', 'font/ttf'],
   '/fonts/DotGothic16-Regular.ttf': ['fonts/DotGothic16-Regular.ttf', 'font/ttf'],
@@ -59,6 +63,13 @@ for (const [urlPath, [file]] of Object.entries(STATIC_FILES)) {
   } catch {
     // 読めないファイルは入れない（handleStatic が 404 を返す）
   }
+}
+// ホーム画面のアイコンは、画像ファイルを置かず、起動時に sprites.js のドット絵から作る（icon.mjs）。
+// 180px は iPhone のホーム画面用（apple-touch-icon）
+for (const size of [180, 192, 512]) {
+  const urlPath = `/icon-${size}.png`;
+  STATIC_FILES[urlPath] = [null, 'image/png'];
+  STATIC_CACHE.set(urlPath, iconPng(size));
 }
 // 画面のファイルの応答で、接続に動きがないまま（受け取りが止まったまま）この長さがたったら、接続を切る。
 // 送りの途中で少しずつ受け取っている端末の扱いは、置き場所の OS では確かめていないので、遅い回線でも約2MBが届く長さにしている。
