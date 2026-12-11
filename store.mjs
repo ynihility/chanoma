@@ -19,6 +19,7 @@ export async function openStore(file) {
     CREATE TABLE IF NOT EXISTS rooms (code TEXT PRIMARY KEY, meta TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS programs (code TEXT NOT NULL, date TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY (code, date));
     CREATE TABLE IF NOT EXISTS moves (old TEXT PRIMARY KEY, code TEXT NOT NULL, at INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS moves_code ON moves (code);
   `);
   const q = {
     putRoom: db.prepare('INSERT INTO rooms (code, meta) VALUES (?, ?) ON CONFLICT(code) DO UPDATE SET meta = excluded.meta'),

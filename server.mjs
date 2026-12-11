@@ -565,6 +565,9 @@ const roomCreateAllHits = new Map(); // 'all' → サーバー全体で部屋を
 const roomReadHits = new Map(); // 送り元 IP → 読みに来た時刻（1分）
 const roomWriteHits = new Map(); // 送り元 IP → 書きに来た時刻（1分）
 const deviceHits = new Map(); // 端末の鍵のハッシュ → 投稿した時刻（1分）
+// 端末の鍵のハッシュ → 部屋のコードを作り直した時刻（1日）。作り直しを繰り返して、古いコードの記録を増やし続けられないようにする
+const rotateHits = new Map();
+const ROTATES_PER_DEVICE_PER_DAY = 5;
 
 // X-Forwarded-For の右から何番目を送り元とするか。置き場所の前に並ぶ中継の段数に合わせる（Render で実測して決める。既定は1段）
 const TRUSTED_HOPS = Math.max(1, Math.floor(Number(process.env.CHANOMA_TRUSTED_HOPS)) || 1);
@@ -691,6 +694,7 @@ function sweep() {
   purgeHits(roomReadHits, 60_000);
   purgeHits(roomWriteHits, 60_000);
   purgeHits(deviceHits, 60_000);
+  purgeHits(rotateHits, DAY_MS);
   if (oldPosts > 0 || staleRooms > 0) console.log(`[room] 掃除: 前の日の投稿 ${oldPosts} 件、使われていない部屋 ${staleRooms} 室を消しました`);
 }
 
@@ -956,11 +960,12 @@ function notifyRoom(room, today, requester) {
     sendPush(endpoint, vapid)
       .then((status) => {
         // 送り先がもう無い（購読が切れた）ときは、その端末の送り先を忘れる。部屋が消えていたら保存しない
-        if (status === 404 || status === 410) {
+        // 401・403 は、この送り先が別の鍵で作られた（鍵を入れ替えた）ときにも返る。そのままでは届かないので、同じく忘れる
+        // （端末で、もう一度「番組ができたら知らせる」を押せば、いまの鍵で作り直す）
+        if (status === 404 || status === 410 || status === 401 || status === 403) {
           if (member.push === endpoint) delete member.push;
           if (rooms.get(room.code) === room) saveRoom(room);
-        } else if (status === 401 || status === 403) {
-          console.log('[push] 通知を断られました。CHANOMA_VAPID_PUBLIC と CHANOMA_VAPID_PRIVATE を確かめてください');
+          if (status === 401 || status === 403) console.log('[push] 通知を断られました。鍵を入れ替えたあとなら、端末で通知を入れ直してもらってください');
         } else if (status < 200 || status >= 300) {
           console.log(`[push] 通知を送れませんでした（${status}）`);
         }
@@ -1099,16 +1104,21 @@ async function rotateRoom(req, code, res) {
   const device = headerDevice(req);
   const room = findRoom(code, device);
   requireCreator(room, device);
+  if (hitCount(rotateHits, device, DAY_MS) >= ROTATES_PER_DEVICE_PER_DAY) {
+    throw new PublicError(429, `部屋のコードを作り直せるのは、1日${ROTATES_PER_DEVICE_PER_DAY}回までです。あした、もう一度お試しください。`);
+  }
+  addHit(rotateHits, device, DAY_MS);
   let next = newRoomCode();
   while (rooms.has(next) || moves.has(next)) next = newRoomCode();
   const t = now();
+  // 保存先を先に書き換える。失敗したら、メモリは元のまま（500 を返す）で、保存先と食い違わない
+  store?.renameRoom(code, next, t);
   rooms.delete(code);
   room.code = next;
   room.invites = [];
   rooms.set(next, room);
   for (const move of moves.values()) if (move.code === code) move.code = next;
   moves.set(code, { code: next, at: t });
-  store?.renameRoom(code, next, t);
   saveRoom(room);
   console.log(`[room] 部屋のコードを作り直しました（${shortCode(code)} → ${shortCode(next)}）`);
   sendJson(res, 200, { code: next });
@@ -1240,7 +1250,14 @@ server.headersTimeout = 10_000;
 server.requestTimeout = 30_000;
 
 // 部屋の掃除。タイマーは、これだけでは終了を止めないようにしておく（unref）
-setInterval(sweep, SWEEP_MS).unref();
+// 掃除で保存先（SQLite）が例外を出しても、サーバーは止めない（記録には種類だけを出す）
+setInterval(() => {
+  try {
+    sweep();
+  } catch (err) {
+    console.log(`[room] 掃除に失敗しました（${err?.code ?? 'error'}）`);
+  }
+}, SWEEP_MS).unref();
 
 server.listen(PORT, HOST, () => {
   console.log(PUBLIC
