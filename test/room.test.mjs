@@ -88,6 +88,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 let roomsCreated = 0;
 function startApp(env) {
   roomsCreated = 0;
+  joined.clear(); // サーバーを起動し直すと、参加の記録は消える（保存先を指定していないため）
   const child = spawn('node', ['server.mjs'], {
     cwd: ROOT,
     // 部屋の作成のサーバー全体の上限（1時間）は、ふつうのテストが何室作っても当たらないよう大きくしておく。上限そのものを確かめるテストだけが上書きする
@@ -135,13 +136,20 @@ async function stopApp(app) {
 const sha = (s) => crypto.createHash('sha256').update(s).digest('hex');
 let deviceCount = 0;
 const newDevice = () => sha(`test-device-${process.pid}-${deviceCount++}`);
+// 部屋を作る端末。ほかの端末は、この端末の招待で部屋に入ってから投稿する
+const OWNER = newDevice();
+// 招待で部屋に入った端末の記録（"部屋のコード:端末"）
+const joined = new Set();
 
 // 通常の呼び出し。本文がある方法には JSON の種類を付ける。headers で足したり上書きしたりできる
 async function call(method, path, body, headers = {}) {
+  // 部屋を作るときは、作る端末を本文で名乗る
+  if (method === 'POST' && path === '/api/room' && body && typeof body === 'object' && !('device' in body)) body = { ...body, device: OWNER };
   const hasBody = body !== undefined;
   const res = await fetch(`http://127.0.0.1:${APP_PORT}${path}`, {
     method,
-    headers: { ...(hasBody ? { 'content-type': 'application/json' } : {}), ...headers },
+    // 値が null の項目は送らない（「端末を名乗らない」呼び出しを試すため）
+    headers: Object.fromEntries(Object.entries({ 'x-chanoma-device': OWNER, ...(hasBody ? { 'content-type': 'application/json' } : {}), ...headers }).filter(([, v]) => v !== null)),
     body: !hasBody ? undefined : typeof body === 'string' ? body : JSON.stringify(body),
   });
   const text = await res.text();
@@ -180,7 +188,18 @@ const newRoom = async (headers) => {
   if (r.status !== 201) throw new Error(`部屋を作れませんでした: ${r.status} ${r.text}`);
   return r.json.code;
 };
-const sendPost = (code, post, device) => call('POST', `/api/room/${code}/posts`, { post, device });
+// まだ部屋に入っていない端末は、OWNER の招待で入ってから投稿する（部屋がない・端末が不正なときは、そのまま投稿して結果を見る）
+const sendPost = async (code, post, device, headers = {}) => {
+  const key = `${code}:${device}`;
+  if (typeof device === 'string' && device !== OWNER && !joined.has(key)) {
+    const inv = await call('POST', `/api/room/${code}/invites`, {}, headers);
+    if (inv.status === 201) {
+      const j = await call('POST', '/api/room/join', { invite: inv.json.invite, device }, headers);
+      if (j.status === 200) joined.add(key);
+    }
+  }
+  return call('POST', `/api/room/${code}/posts`, { post, device }, headers);
+};
 const getRoom = (code, query = '') => call('GET', `/api/room/${code}${query}`);
 const pressNews = (code, body = {}) => call('POST', `/api/room/${code}/news`, body);
 const shelfBody = (sent, patch = {}) => ({ news: newsFor(sent), posts: sent, madeAt: 1_800_000_000_000, ...patch });
@@ -299,7 +318,7 @@ check('投稿: 止めた投稿は部屋に入っていない', r.json.ids.length
 // --- 消す ---
 r = await call('DELETE', `/api/room/${room1}/posts/b1`, undefined, { 'x-chanoma-device': devC });
 check('削除: ちがう端末の鍵では 403', r.status === 403, `${r.status} ${r.text}`);
-r = await call('DELETE', `/api/room/${room1}/posts/b1`);
+r = await call('DELETE', `/api/room/${room1}/posts/b1`, undefined, { 'x-chanoma-device': null });
 check('削除: 鍵がなければ 400', r.status === 400, String(r.status));
 r = await call('DELETE', `/api/room/${room1}/posts/b1`, undefined, { 'x-chanoma-device': 'abc' });
 check('削除: 鍵の形が違えば 400', r.status === 400, String(r.status));
@@ -417,7 +436,7 @@ await sendPost(roomX, A, newDevice());
 fakeMode = 'slower';
 const closedBefore = fakeClosedEarly;
 const ctl = new AbortController();
-const leaver = fetch(`http://127.0.0.1:${APP_PORT}/api/room/${roomX}/news`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: ctl.signal }).catch(() => null);
+const leaver = fetch(`http://127.0.0.1:${APP_PORT}/api/room/${roomX}/news`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chanoma-device': OWNER }, body: '{}', signal: ctl.signal }).catch(() => null);
 await wait(100);
 const stayer = pressNews(roomX);
 await wait(100);
@@ -432,7 +451,7 @@ const roomY = await newRoom();
 createdCodes.push(roomY);
 await sendPost(roomY, A, newDevice());
 const ctl2 = new AbortController();
-const lone = fetch(`http://127.0.0.1:${APP_PORT}/api/room/${roomY}/news`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}', signal: ctl2.signal }).catch(() => null);
+const lone = fetch(`http://127.0.0.1:${APP_PORT}/api/room/${roomY}/news`, { method: 'POST', headers: { 'content-type': 'application/json', 'x-chanoma-device': OWNER }, body: '{}', signal: ctl2.signal }).catch(() => null);
 await wait(200);
 ctl2.abort();
 await lone;
@@ -600,11 +619,11 @@ check('公開: ローカルの Origin は許可しない（CHANOMA_ORIGIN にあ
 r = await call('POST', '/api/room', {}, pub('198.51.100.1', { origin: 'https://family.example' }));
 check('公開: CHANOMA_ORIGIN の2つ目（カンマ区切り、末尾の / つき）も許可', r.status === 201, `${r.status} ${r.text}`);
 const goodHost = { 'content-type': 'application/json', host: `127.0.0.1:${APP_PORT}`, origin: ORIGIN, 'x-forwarded-for': '198.51.100.2' };
-r = await raw('POST', '/api/room', { ...goodHost, host: 'evil.example' }, '{}');
+r = await raw('POST', '/api/room', { ...goodHost, host: 'evil.example' }, JSON.stringify({ device: OWNER }));
 check('公開: Host が許可にない名前なら 403', r.status === 403, String(r.status));
-r = await raw('POST', '/api/room', { ...goodHost, host: 'family.example' }, '{}');
+r = await raw('POST', '/api/room', { ...goodHost, host: 'family.example' }, JSON.stringify({ device: OWNER }));
 check('公開: Host が CHANOMA_ORIGIN の名前なら通る', r.status === 201, `${r.status} ${r.text}`);
-r = await raw('POST', '/api/room', { ...goodHost, host: `localhost:${APP_PORT}` }, '{}');
+r = await raw('POST', '/api/room', { ...goodHost, host: `localhost:${APP_PORT}` }, JSON.stringify({ device: OWNER }));
 check('公開: Host が localhost なら 403（CHANOMA_ORIGIN にない）', r.status === 403, String(r.status));
 r = await call('POST', '/api/room', {}, pub('198.51.100.1'));
 check('公開: 許可した Origin からは作れる', r.status === 201, String(r.status));
@@ -628,7 +647,7 @@ const roomP = await newRoom(pub('192.0.2.9'));
 const keyGrand = newDevice();
 const keyMama = newDevice();
 const keyKid = newDevice();
-const postAs = (ip, key, p) => call('POST', `/api/room/${roomP}/posts`, { post: p, device: key }, pub(ip));
+const postAs = (ip, key, p) => sendPost(roomP, p, key, pub(ip));
 const results = await Promise.all([postAs(ipA, keyGrand, A), postAs(ipB, keyMama, C), postAs(ipC, keyKid, B)]);
 check('通し: 3台がそれぞれ投稿できる', results.every((x) => x.status === 200), results.map((x) => x.status).join(','));
 r = await postAs(ipC, keyKid, D);

@@ -11,6 +11,7 @@ import path from 'node:path';
 import {
   CORNERS, FEATURES, REASONS, MAX_POSTS, MAX_PROGRAM_BYTES,
   cleanPosts, cleanPost, cleanDate, checkNews, checkPostWords, checkShelfProgram, isRoomCode, isDeviceHash, isDateKey,
+  isInviteCode, isMemberId,
 } from './safe.js';
 import { iconPng } from './icon.mjs';
 import { openStore } from './store.mjs';
@@ -483,6 +484,14 @@ const ROOM_FULL_TODAY = `きょうは${MAX_POSTS}件までです。`;
 const MAX_NEWS_TRIES_PER_ROOM_PER_DAY = 3;
 const NEWS_TRIES_USED = 'きょうの番組は作れませんでした。あした、もう一度お試しください。';
 const ROOM_NOT_FOUND = 'この部屋は見つかりません。';
+// 参加している端末と招待の決まり。招待は24時間で使えなくなる（テストでは短くできる）
+const INVITE_TTL_MS = Number(process.env.CHANOMA_INVITE_TTL_MS) || DAY_MS;
+const MAX_MEMBERS = 20;
+const MAX_INVITES = 5;
+const NOT_MEMBER = 'この端末は、この部屋に入っていません。部屋の人に、新しい招待のリンクを送ってもらってください。';
+const CREATOR_ONLY = 'これは、部屋を作った端末だけができます。';
+const INVITE_GONE = 'この招待は、期限が切れたか、使えなくなっています。部屋の人に、新しい招待を送ってもらってください。';
+const ROOM_MOVED = '部屋のコードが新しくなりました。';
 const BAD_REQUEST = '送り方が正しくありません。';
 const TOO_MANY = '短い間に送りすぎです。少し待ってから、もう一度お試しください。';
 
@@ -586,8 +595,9 @@ function clientIp(req) {
 // 指定がなければ store は null で、部屋はメモリだけに置く（サーバーが止まると忘れる）
 const store = await openStore(process.env.CHANOMA_DB);
 const rooms = new Map();
-if (store) {
-  for (const [code, saved] of store.load().rooms) {
+const loaded = store?.load();
+if (loaded) {
+  for (const [code, saved] of loaded.rooms) {
     // 保存した中身に、足りない項目があっても動くように、決まった形にそろえる。作りかけの番組（generating）は持ち越さない
     rooms.set(code, {
       code,
@@ -597,24 +607,30 @@ if (store) {
       tries: saved.tries ?? { day: '', count: 0 },
       touchedAt: Number(saved.touchedAt) || now(),
       lastAt: Number(saved.lastAt) || 0,
+      members: Array.isArray(saved.members) ? saved.members : [],
+      invites: Array.isArray(saved.invites) ? saved.invites : [],
     });
   }
   console.log(`[store] 保存してある部屋を ${rooms.size} 室読み戻しました`);
 }
+// 作り直す前の部屋のコード → { code: 新しいコード, at: 作り直した時刻 }。参加している端末だけに、新しいコードを教えるために持つ
+const moves = loaded ? loaded.moves : new Map();
 // 部屋の、番組以外の中身を保存する（保存先がないときは何もしない）
 const saveRoom = (room) => store?.saveRoom(room.code, room);
 const BASE62 = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789';
 // 部屋のコード。英数字22字（62文字から22字で約131ビット）を、暗号用の乱数から作る。
 // 256 は 62 で割り切れないので、偏りが出ないように、248（= 62 × 4）以上の値は捨てて引き直す
-function newRoomCode() {
+// 招待のコード（26字）と、参加している端末の番号（8字）も、同じ作り方で長さだけ変える
+function randomCode(length) {
   let code = '';
-  while (code.length < 22) {
+  while (code.length < length) {
     for (const byte of crypto.randomBytes(32)) {
-      if (byte < 248 && code.length < 22) code += BASE62[byte % 62];
+      if (byte < 248 && code.length < length) code += BASE62[byte % 62];
     }
   }
   return code;
 }
+const newRoomCode = () => randomCode(22);
 // 記録には、部屋のコードの先頭4字だけを出す（コードは家族だけの鍵なので、全部は残さない）
 const shortCode = (code) => `${code.slice(0, 4)}…`;
 
@@ -632,6 +648,7 @@ function evictStaleRooms() {
     if (t - room.touchedAt > ttl) {
       rooms.delete(code);
       store?.deleteRoom(code);
+      for (const [old, move] of moves) if (move.code === code) moves.delete(old);
       count++;
     }
   }
@@ -648,8 +665,18 @@ function sweep() {
     const before = room.posts.length;
     room.posts = room.posts.filter((e) => e.day >= today);
     oldPosts += before - room.posts.length;
-    // 消した投稿は、保存先からも消す
-    if (room.posts.length !== before) saveRoom(room);
+    // 期限の切れた招待も、ここで外す
+    const invites = room.invites.length;
+    dropExpiredInvites(room);
+    // 消した投稿と招待は、保存先からも消す
+    if (room.posts.length !== before || room.invites.length !== invites) saveRoom(room);
+  }
+  // 作り直す前のコードは、3日たったら忘れる（そのあいだに同期しなかった端末は、招待を送り直してもらう）
+  for (const [old, move] of moves) {
+    if (now() - move.at > ROOM_TTL_MS) {
+      moves.delete(old);
+      store?.deleteMove(old);
+    }
   }
   purgeHits(roomCreateHits, DAY_MS);
   purgeHits(roomCreateAllHits, HOUR_MS);
@@ -662,11 +689,49 @@ function sweep() {
 // コードから部屋を取り出す。形が違えば 400、なければ 404。
 // 読み（GET）だけでは「さわられた」ことにしない（読み続けるだけで部屋を居座らせられないように）。
 // さわられた時刻は、投稿・番組づくり・本棚の差し出しが成功したときだけ、touchRoom で新しくする
-function findRoom(code) {
+// device を渡したときは、その端末が部屋に参加しているかも確かめる（していなければ 403）。
+// コードが作り直されていたときは、参加している端末にだけ、新しいコードを 409 で教える。参加していなければ、ふつうの 404
+function findRoom(code, device) {
   if (!isRoomCode(code)) throw new PublicError(400, 'この部屋のコードの形が正しくありません。');
   const room = rooms.get(code);
-  if (!room) throw new PublicError(404, ROOM_NOT_FOUND);
+  if (!room) {
+    const moved = currentCodeAfterMove(code);
+    const target = moved ? rooms.get(moved) : null;
+    if (target && device && memberOf(target, device)) throw new PublicError(409, ROOM_MOVED, { moved });
+    throw new PublicError(404, ROOM_NOT_FOUND);
+  }
+  if (device !== undefined && !memberOf(room, device)) throw new PublicError(403, NOT_MEMBER);
   return room;
+}
+// 作り直しが続いたときも、いまのコードまでたどる（同じコードを二度通ったら止める）
+function currentCodeAfterMove(code) {
+  const seen = new Set();
+  let at = code;
+  while (moves.has(at) && !seen.has(at)) {
+    seen.add(at);
+    at = moves.get(at).code;
+  }
+  return at === code ? null : at;
+}
+// 参加している端末を探す。鍵のハッシュは、時間の差から当てられないように比べる
+function memberOf(room, device) {
+  if (!isDeviceHash(device)) return null;
+  return room.members.find((m) => sameKey(m.d, device)) ?? null;
+}
+// 部屋を作った端末だけに許す操作で使う
+function requireCreator(room, device) {
+  if (!memberOf(room, device)?.creator) throw new PublicError(403, CREATOR_ONLY);
+}
+// 期限の切れた招待を外す
+function dropExpiredInvites(room) {
+  const t = now();
+  room.invites = room.invites.filter((i) => i.exp > t);
+}
+// ヘッダーで受け取る端末の鍵のハッシュ。形が違えば 400
+function headerDevice(req) {
+  const device = req.headers['x-chanoma-device'];
+  if (!isDeviceHash(device)) throw new PublicError(400, BAD_REQUEST);
+  return device;
 }
 const touchRoom = (room) => {
   room.touchedAt = now();
@@ -701,7 +766,9 @@ function storeProgram(room, date, program) {
 
 // POST /api/room: 部屋を作り、コードを返す
 async function createRoom(req, res, ip) {
-  await readJson(req);
+  const input = await readJson(req);
+  // 部屋を作った端末を、最初の参加者にする（端末の取り消しと、コードの作り直しができる端末）
+  if (!input || typeof input !== 'object' || !isDeviceHash(input.device)) throw new PublicError(400, BAD_REQUEST);
   if (hitCount(roomCreateHits, ip, DAY_MS) >= ROOMS_PER_IP_PER_DAY) {
     throw new PublicError(429, 'きょうは作れる部屋の数に達しました。あした、もう一度お試しください。');
   }
@@ -713,7 +780,11 @@ async function createRoom(req, res, ip) {
   if (rooms.size >= MAX_ROOMS) throw new PublicError(429, 'いま、新しい部屋を作れません。しばらくしてから、もう一度お試しください。');
   let code = newRoomCode();
   while (rooms.has(code)) code = newRoomCode();
-  const room = { code, posts: [], programs: new Map(), generating: null, tries: { day: '', count: 0 }, touchedAt: now(), lastAt: 0 };
+  const room = {
+    code, posts: [], programs: new Map(), generating: null, tries: { day: '', count: 0 }, touchedAt: now(), lastAt: 0,
+    members: [{ d: input.device, m: randomCode(8), at: now(), creator: true, label: '' }],
+    invites: [],
+  };
   rooms.set(code, room);
   saveRoom(room);
   addHit(roomCreateHits, ip, DAY_MS);
@@ -723,8 +794,8 @@ async function createRoom(req, res, ip) {
 }
 
 // GET /api/room/:code?since=<時刻>: きょうの投稿、番組の日付の一覧、きょうの番組があればそれ
-function getRoom(url, code, res) {
-  const room = findRoom(code);
+function getRoom(url, code, res, device) {
+  const room = findRoom(code, device);
   const sinceText = url.searchParams.get('since');
   if (sinceText !== null && !/^\d{1,16}$/.test(sinceText)) throw new PublicError(400, BAD_REQUEST);
   const since = sinceText === null ? 0 : Number(sinceText);
@@ -746,9 +817,9 @@ function getRoom(url, code, res) {
 // POST /api/room/:code/posts: 投稿を1件足す。{ post, device }（device は端末の鍵のハッシュ）
 async function addPost(req, code, res) {
   const input = await readJson(req);
-  const room = findRoom(code);
   if (!input || typeof input !== 'object' || !isDeviceHash(input.device)) throw new PublicError(400, '投稿の形が正しくありません。');
   const device = input.device;
+  const room = findRoom(code, device);
   const cleaned = cleanPost(input.post);
   if (!cleaned.ok) throw new PublicError(400, cleaned.error);
   // 本文は書き換えない。禁止の言葉があれば、送る前に止める
@@ -771,6 +842,8 @@ async function addPost(req, code, res) {
   room.lastAt = at;
   const entry = { post: cleaned.post, key: device, at, day: today };
   room.posts.push(entry);
+  // 参加している端末の一覧で、どの端末かが分かるよう、最後に送った投稿のよびかたを覚える
+  memberOf(room, device).label = cleaned.post.who;
   touchRoom(room);
   saveRoom(room);
   sendJson(res, 200, { post: publicPost(entry), count: room.posts.length });
@@ -778,9 +851,8 @@ async function addPost(req, code, res) {
 
 // DELETE /api/room/:code/posts/:id: 自分の端末で送った投稿を消す。鍵のハッシュは X-Chanoma-Device ヘッダーで受ける
 function deletePost(req, code, id, res) {
-  const room = findRoom(code);
-  const device = req.headers['x-chanoma-device'];
-  if (!isDeviceHash(device)) throw new PublicError(400, BAD_REQUEST);
+  const device = headerDevice(req);
+  const room = findRoom(code, device);
   const today = dayKeyOf(now());
   room.posts = todaysPosts(room, today);
   const index = room.posts.findIndex((e) => e.post.id === id);
@@ -806,7 +878,7 @@ function waitForProgram(gen, res) {
 // POST /api/room/:code/news: きょうの番組を返す。なければ、部屋の投稿で作る。{ nextDate? }
 async function makeRoomNews(req, code, res) {
   const input = await readJson(req);
-  const room = findRoom(code);
+  const room = findRoom(code, headerDevice(req));
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PublicError(400, '投稿の形が正しくありません。');
   const dateCheck = cleanDate(input.nextDate);
   if (!dateCheck.ok) throw new PublicError(400, dateCheck.error);
@@ -864,8 +936,8 @@ async function makeRoomNews(req, code, res) {
 }
 
 // GET /api/room/:code/shelf?dates=2026-11-01,2026-11-02: 本棚の番組を取る（1回10本まで）。あるものだけ返す
-function getShelf(url, code, res) {
-  const room = findRoom(code);
+function getShelf(req, url, code, res) {
+  const room = findRoom(code, headerDevice(req));
   const text = url.searchParams.get('dates');
   if (!text) throw new PublicError(400, BAD_REQUEST);
   const dates = [...new Set(text.split(','))];
@@ -882,7 +954,7 @@ async function putShelf(req, code, date, res) {
   if (date >= today) throw new PublicError(400, 'きょうの番組は、差し出せません。');
   if (date < dayKeyOf(now() - SHELF_DAYS * DAY_MS)) throw new PublicError(400, `${SHELF_DAYS}日より前の番組は、差し出せません。`);
   const input = await readJson(req, MAX_SHELF_BODY_BYTES);
-  const room = findRoom(code);
+  const room = findRoom(code, headerDevice(req));
   // 状態の確かめと置く処理は、間に待ちを挟まずに続けて行う（同時に来た2件が、両方通らないように）
   if (room.programs.has(date)) throw new PublicError(409, 'この日の番組は、もう本棚にあります。');
   if (room.programs.size >= MAX_PROGRAMS_PER_ROOM) throw new PublicError(409, 'この部屋の本棚は、いっぱいです。');
@@ -896,6 +968,85 @@ async function putShelf(req, code, date, res) {
   touchRoom(room);
   saveRoom(room);
   sendJson(res, 200, { ok: true });
+}
+
+// POST /api/room/join: 招待のコードで部屋に入る。{ invite, device } → { code }
+// 招待は、期限（24時間）のあいだなら、何人でも使える（家族のグループに1つのリンクを送れるように）
+async function joinByInvite(req, res) {
+  const input = await readJson(req);
+  if (!input || typeof input !== 'object' || !isInviteCode(input.invite) || !isDeviceHash(input.device)) throw new PublicError(400, BAD_REQUEST);
+  const t = now();
+  const room = [...rooms.values()].find((r) => r.invites.some((i) => i.t === input.invite && i.exp > t));
+  if (!room) throw new PublicError(404, INVITE_GONE);
+  if (!memberOf(room, input.device)) {
+    if (room.members.length >= MAX_MEMBERS) throw new PublicError(409, `1つの部屋に入れる端末は、${MAX_MEMBERS}台までです。`);
+    room.members.push({ d: input.device, m: randomCode(8), at: t, creator: false, label: '' });
+    saveRoom(room);
+    console.log(`[room] 招待で端末が入りました（${shortCode(room.code)}、いま ${room.members.length} 台）`);
+  }
+  sendJson(res, 200, { code: room.code });
+}
+
+// POST /api/room/:code/invites: 招待のコードを作る（参加している端末なら、だれでも）。→ { invite, expiresAt }
+async function createInvite(req, code, res) {
+  await readJson(req);
+  const room = findRoom(code, headerDevice(req));
+  dropExpiredInvites(room);
+  // 招待を作りすぎたときは、いちばん古いものから使えなくする
+  while (room.invites.length >= MAX_INVITES) room.invites.shift();
+  const invite = { t: randomCode(26), exp: now() + INVITE_TTL_MS };
+  room.invites.push(invite);
+  saveRoom(room);
+  sendJson(res, 201, { invite: invite.t, expiresAt: invite.exp });
+}
+
+// GET /api/room/:code/members: 参加している端末の一覧。鍵のハッシュは返さず、画面で指すための番号だけを返す
+function listMembers(req, code, res) {
+  const device = headerDevice(req);
+  const room = findRoom(code, device);
+  const self = memberOf(room, device);
+  sendJson(res, 200, {
+    creator: self.creator,
+    members: room.members.map((m) => ({ id: m.m, label: m.label, creator: m.creator, self: m === self, joinedAt: m.at })),
+  });
+}
+
+// DELETE /api/room/:code/members/:id: 端末を取り消す（部屋を作った端末だけ。作った端末そのものは取り消せない）
+// 取り消した端末が、手元に残った招待のリンクで入り直せないよう、まだ使われていない招待もすべて使えなくする
+function removeMember(req, code, id, res) {
+  const device = headerDevice(req);
+  const room = findRoom(code, device);
+  requireCreator(room, device);
+  if (!isMemberId(id)) throw new PublicError(400, BAD_REQUEST);
+  const index = room.members.findIndex((m) => m.m === id);
+  if (index < 0) throw new PublicError(404, 'この端末は、もう部屋にいません。');
+  if (room.members[index].creator) throw new PublicError(409, '部屋を作った端末は、取り消せません。');
+  room.members.splice(index, 1);
+  room.invites = [];
+  saveRoom(room);
+  sendJson(res, 200, { ok: true });
+}
+
+// POST /api/room/:code/rotate: 部屋のコードを作り直す（部屋を作った端末だけ）。古いコードは、すぐ使えなくなる。
+// 参加している端末には、次の同期で新しいコードを教える。まだ使われていない招待も、すべて使えなくする（外に漏れた招待を止めるため）
+async function rotateRoom(req, code, res) {
+  await readJson(req);
+  const device = headerDevice(req);
+  const room = findRoom(code, device);
+  requireCreator(room, device);
+  let next = newRoomCode();
+  while (rooms.has(next) || moves.has(next)) next = newRoomCode();
+  const t = now();
+  rooms.delete(code);
+  room.code = next;
+  room.invites = [];
+  rooms.set(next, room);
+  for (const move of moves.values()) if (move.code === code) move.code = next;
+  moves.set(code, { code: next, at: t });
+  store?.renameRoom(code, next, t);
+  saveRoom(room);
+  console.log(`[room] 部屋のコードを作り直しました（${shortCode(code)} → ${shortCode(next)}）`);
+  sendJson(res, 200, { code: next });
 }
 
 // /api/room 以下の入口を、道筋と方法で振り分ける
@@ -917,9 +1068,29 @@ async function handleRoom(req, res, pathname, url) {
     expect('POST');
     return createRoom(req, res, ip);
   }
+  if (segs.length === 1 && code === 'join') {
+    expect('POST');
+    return joinByInvite(req, res);
+  }
   if (segs.length === 1) {
     expect('GET');
-    return getRoom(url, code, res);
+    return getRoom(url, code, res, headerDevice(req));
+  }
+  if (part === 'invites' && segs.length === 2) {
+    expect('POST');
+    return createInvite(req, code, res);
+  }
+  if (part === 'members' && segs.length === 2) {
+    expect('GET');
+    return listMembers(req, code, res);
+  }
+  if (part === 'members' && segs.length === 3) {
+    expect('DELETE');
+    return removeMember(req, code, third, res);
+  }
+  if (part === 'rotate' && segs.length === 2) {
+    expect('POST');
+    return rotateRoom(req, code, res);
   }
   if (part === 'posts' && segs.length === 2) {
     expect('POST');
@@ -935,7 +1106,7 @@ async function handleRoom(req, res, pathname, url) {
   }
   if (part === 'shelf' && segs.length === 2) {
     expect('GET');
-    return getShelf(url, code, res);
+    return getShelf(req, url, code, res);
   }
   if (part === 'shelf' && segs.length === 3) {
     expect('PUT');

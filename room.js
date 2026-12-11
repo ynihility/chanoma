@@ -2,7 +2,7 @@
 // ブラウザの部品は、読み込んだだけでは触らない。通信・保存・乱数は、作る関数に渡せる形にしている（テストで差し替えるため）。
 // 画面に出す文字は、ここでは作らない（app.js が textContent で入れる）。ここが返す文は、エラーの案内だけ。
 import {
-  isRoomCode, isDateKey, cleanPost, cleanPosts, checkNews, checkShelfProgram,
+  isRoomCode, isDateKey, isInviteCode, isMemberId, cleanPost, cleanPosts, checkNews, checkShelfProgram,
 } from './safe.js';
 
 export const DEVICE_KEY = 'chanoma.v1.device';
@@ -36,12 +36,21 @@ export function parseInvite(hash) {
   const code = new URLSearchParams(hash.slice(1)).get('r');
   return isRoomCode(code) ? code : '';
 }
-// 「#r=」が付いているか（形が正しくなくても true。壊れたリンクを知らせるため）
-export function hasInvite(hash) {
-  return typeof hash === 'string' && hash.startsWith('#') && new URLSearchParams(hash.slice(1)).has('r');
+// 招待リンクの「#i=招待のコード」を読む。形が正しいときだけ返す（なければ空）。
+// 「#r=部屋のコード」は前の形の招待で、いまは参加している端末が入り直すときにだけ使える
+export function parseJoin(hash) {
+  if (typeof hash !== 'string' || !hash.startsWith('#')) return '';
+  const invite = new URLSearchParams(hash.slice(1)).get('i');
+  return isInviteCode(invite) ? invite : '';
 }
-// 家族に送る招待リンク
-export const inviteLink = (origin, code) => `${origin}/#r=${code}`;
+// 「#r=」か「#i=」が付いているか（形が正しくなくても true。壊れたリンクを知らせるため）
+export function hasInvite(hash) {
+  if (typeof hash !== 'string' || !hash.startsWith('#')) return false;
+  const params = new URLSearchParams(hash.slice(1));
+  return params.has('r') || params.has('i');
+}
+// 家族に送る招待リンク。部屋のコードではなく、24時間で使えなくなる招待のコードを入れる
+export const inviteLink = (origin, invite) => `${origin}/#i=${invite}`;
 
 // この端末の時計での「きょう」の日付。サーバーと同じく、日本時間から4時間引いた日付（朝4時に日が替わる）。
 // サーバーの日付の代わりではない。同じ端末の時計どうしで「その投稿はきょうのものか」を比べるためだけに使う
@@ -182,6 +191,7 @@ export async function hashDeviceKey(key, subtle) {
 
 const OFFLINE = 'つながりませんでした。つながっているか確かめて、もう一度お試しください。';
 const GENERIC = 'うまく動きませんでした。もう一度お試しください。';
+const REMOVED = 'この端末は、部屋から外されました。もう一度入るときは、部屋の人に新しい招待のリンクを送ってもらってください。投稿と本棚は、この端末に残っています。';
 const LOST = 'この部屋は、サーバーに見つかりません。しばらく使われなかったか、サーバーが入れ替わったようです。新しい部屋を作って、招待を送り直してください。きょうの投稿は、新しい部屋に自動で送り直します。本棚は、この端末に残っています。';
 // 送り直してよい失敗（通信の失敗・混み合い・サーバーの不調）。それ以外の断りは、送り直しても同じなので、理由を出して止める
 const isRetryable = (status) => status === 0 || status === 429 || status >= 500;
@@ -269,6 +279,7 @@ export function createRoomClient(env = {}) {
     write(ROOM_KEY, JSON.stringify({ v: 1, code: rec.code, sent: rec.sent, pending: rec.pending, lastDay: rec.lastDay, days: rec.days }));
   }
   function resetRoomState() {
+    removed = false;
     today = '';
     serverDates = [];
     since = 0;
@@ -277,6 +288,21 @@ export function createRoomClient(env = {}) {
     lost = false;
     exchanged = false;
   }
+  // 部屋のコードが作り直されたとき。投稿の控えはそのまま、本棚の番組を新しいコードに付け替える
+  function moveRoom(next) {
+    const old = rec.code;
+    rec.code = next;
+    shelfItems = allShelf().map((i) => (i.room === old ? { ...i, room: next } : i));
+    saveShelf();
+    persist();
+  }
+  // 部屋から外されたとき（403）。部屋が見つからないときと同じく、送るのをやめて、作り直しや入り直しを案内する
+  let removed = false;
+  function markRemoved() {
+    lost = true;
+    removed = true;
+  }
+  const lostError = () => (removed ? REMOVED : LOST);
   function setRoom(code) {
     // 別の部屋へ切り替えるときは、前の部屋の未送信の投稿を持ち越さない（別の家族の部屋へ、ことばを送ってしまわないため）。
     // 投稿そのものは、この端末の保存に残っている
@@ -288,11 +314,23 @@ export function createRoomClient(env = {}) {
   }
 
   // ---- 通信 ----
-  async function call(method, path, { body, headers, timeoutMs = 15_000 } = {}) {
+  // 部屋の入口には、どれも端末の鍵のハッシュを付けて送る（サーバーが、部屋に参加している端末かを確かめるため）。
+  // 部屋のコードが作り直されていたら（409 と新しいコード）、新しいコードに移って、同じ問い合わせを1回だけ送り直す
+  async function call(method, path, opts = {}) {
+    let r = await send(method, path, opts);
+    const old = rec?.code;
+    if (old && path.startsWith(`/api/room/${old}`) && r.status === 409 && isRoomCode(r.data?.moved)) {
+      moveRoom(r.data.moved);
+      r = await send(method, path.replace(`/api/room/${old}`, `/api/room/${rec.code}`), opts);
+    }
+    return r;
+  }
+  async function send(method, path, { body, headers, timeoutMs = 15_000 } = {}) {
     try {
+      const device = await deviceHash();
       const res = await doFetch(base + path, {
         method,
-        headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), ...headers },
+        headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), 'X-Chanoma-Device': device, ...headers },
         body: body !== undefined ? JSON.stringify(body) : undefined,
         signal: AbortSignal.timeout(timeoutMs),
       });
@@ -366,6 +404,10 @@ export function createRoomClient(env = {}) {
       lost = true;
       return { kind: 'rejected', error: LOST };
     }
+    if (r.status === 403) {
+      markRemoved();
+      return { kind: 'rejected', error: REMOVED };
+    }
     return { kind: 'rejected', error: errorOf(r), ...(typeof r.data?.reason === 'string' ? { reason: r.data.reason } : {}) };
   }
   const rememberSent = (id) => {
@@ -394,12 +436,14 @@ export function createRoomClient(env = {}) {
     code: () => rec?.code ?? '',
     inRoom: () => rec !== null,
     isLost: () => lost,
+    // 部屋から外された（lost のうち、部屋はあるが、この端末が取り消された）
+    isRemoved: () => removed,
     today: () => today,
     // いま部屋に入っていることを前提に、この端末が送った投稿か（まだ送れていないものも含む）
     isMine: (id) => Boolean(rec && (rec.sent.includes(id) || rec.pending.some((p) => p.id === id))),
     isPending: (id) => Boolean(rec && rec.pending.some((p) => p.id === id)),
     pendingCount: () => rec?.pending.length ?? 0,
-    link: () => (rec ? inviteLink(origin, rec.code) : ''),
+
     shelf: () => [...shelf()],
     todayProgram: () => todayProgram,
     latePosts,
@@ -409,7 +453,7 @@ export function createRoomClient(env = {}) {
       const reason = unsupported();
       if (reason) return { ok: false, error: reason };
       // 置き場所が止まっていると、起きるまで1分ほどかかるので、ほかの通信より長く待つ
-      const r = await call('POST', '/api/room', { body: {}, timeoutMs: 60_000 });
+      const r = await call('POST', '/api/room', { body: { device: await deviceHash() }, timeoutMs: 60_000 });
       if (r.status === 201 && isRoomCode(r.data?.code)) {
         setRoom(r.data.code);
         return { ok: true };
@@ -428,8 +472,67 @@ export function createRoomClient(env = {}) {
         setRoom(code);
         return { ok: true };
       }
+      // 参加している端末が、作り直す前のコードで入ろうとしたときは、新しいコードの部屋に入る
+      if (r.status === 409 && isRoomCode(r.data?.moved)) {
+        setRoom(r.data.moved);
+        return { ok: true };
+      }
       // 404 は、コードの打ち間違いとは限らない（招待が古いこともある）ので、画面が文を選べるよう印を付ける
       if (r.status === 404) return { ok: false, notFound: true, error: 'この部屋は見つかりません。コードを確かめてください。' };
+      // 403 は、部屋はあるが、この端末が参加していない（前の形の招待や、取り消された端末）
+      if (r.status === 403) return { ok: false, notMember: true, error: errorOf(r) };
+      return { ok: false, error: errorOf(r) };
+    },
+    // 招待のコードで部屋に入る
+    async join(invite) {
+      const reason = unsupported();
+      if (reason) return { ok: false, error: reason };
+      if (!isInviteCode(invite)) return { ok: false, error: '招待のリンクの形が正しくありません。もう一度、送ってもらってください。' };
+      const r = await call('POST', '/api/room/join', { body: { invite, device: await deviceHash() }, timeoutMs: 60_000 });
+      if (r.status === 200 && isRoomCode(r.data?.code)) {
+        if (rec?.code === r.data.code && !lost) return { ok: true, same: true };
+        setRoom(r.data.code);
+        return { ok: true };
+      }
+      if (r.status === 404) return { ok: false, notFound: true, error: errorOf(r) };
+      return { ok: false, error: errorOf(r) };
+    },
+    // 家族に送る招待のリンクを作る（24時間で使えなくなる）
+    async invite() {
+      if (!rec || lost) return { ok: false, error: '部屋に入っていません。' };
+      const r = await call('POST', `/api/room/${rec.code}/invites`, { body: {} });
+      if (r.status === 201 && isInviteCode(r.data?.invite)) return { ok: true, url: inviteLink(origin, r.data.invite), expiresAt: r.data.expiresAt };
+      if (r.status === 403) markRemoved();
+      return { ok: false, error: errorOf(r) };
+    },
+    // 参加している端末の一覧。{ ok, creator（この端末が作ったか）, members: [{ id, label, creator, self }] }
+    async members() {
+      if (!rec || lost) return { ok: false, error: '部屋に入っていません。' };
+      const r = await call('GET', `/api/room/${rec.code}/members`);
+      if (r.status === 200 && Array.isArray(r.data?.members)) {
+        const members = r.data.members
+          .filter((m) => m && isMemberId(m.id))
+          .map((m) => ({ id: m.id, label: typeof m.label === 'string' ? m.label.slice(0, 20) : '', creator: m.creator === true, self: m.self === true }));
+        return { ok: true, creator: r.data.creator === true, members };
+      }
+      if (r.status === 403) markRemoved();
+      return { ok: false, error: errorOf(r) };
+    },
+    // 端末を取り消す（部屋を作った端末だけ）
+    async removeMember(id) {
+      if (!rec || lost) return { ok: false, error: '部屋に入っていません。' };
+      if (!isMemberId(id)) return { ok: false, error: GENERIC };
+      const r = await call('DELETE', `/api/room/${rec.code}/members/${id}`);
+      return r.status === 200 ? { ok: true } : { ok: false, error: errorOf(r) };
+    },
+    // 部屋のコードを作り直す（部屋を作った端末だけ）。ほかの参加している端末は、次の同期で新しいコードに移る
+    async rotate() {
+      if (!rec || lost) return { ok: false, error: '部屋に入っていません。' };
+      const r = await call('POST', `/api/room/${rec.code}/rotate`, { body: {} });
+      if (r.status === 200 && isRoomCode(r.data?.code)) {
+        moveRoom(r.data.code);
+        return { ok: true };
+      }
       return { ok: false, error: errorOf(r) };
     },
     // 部屋が見つからなくなって作り直したとき、きょうの自分の投稿を新しい部屋へ送り直すために使う。ふつうの切り替えでは呼ばない
@@ -495,7 +598,7 @@ export function createRoomClient(env = {}) {
       }
       const reason = unsupported();
       if (reason) return { ok: false, error: reason };
-      const r = await call('DELETE', `/api/room/${rec.code}/posts/${encodeURIComponent(id)}`, { headers: { 'X-Chanoma-Device': await deviceHash() } });
+      const r = await call('DELETE', `/api/room/${rec.code}/posts/${encodeURIComponent(id)}`);
       // 404 は、すでに無い（翌朝に消えた、ほかで消えた）ので、消せたものとして扱う
       if (r.status === 200 || r.status === 404) {
         rec.sent = rec.sent.filter((x) => x !== id);
@@ -519,12 +622,16 @@ export function createRoomClient(env = {}) {
         const dropped = await flushPending();
         // 通信のあいだに部屋を出た・切り替えたときは、古い部屋の返事を、いまの部屋の状態に入れない
         if (rec !== mine) return { ok: false };
-        if (lost) return { ok: false, lost: true, error: LOST, dropped };
+        if (lost) return { ok: false, lost: true, error: lostError(), dropped };
         const r = await call('GET', `/api/room/${mine.code}?since=${since}`);
         if (rec !== mine) return { ok: false };
         if (r.status === 404) {
           lost = true;
           return { ok: false, lost: true, error: LOST, dropped };
+        }
+        if (r.status === 403) {
+          markRemoved();
+          return { ok: false, lost: true, error: REMOVED, dropped };
         }
         const d = r.data;
         const shapeOk = r.status === 200 && d && isDateKey(d.day) && Array.isArray(d.posts) && Array.isArray(d.ids) && Array.isArray(d.dates);
@@ -573,12 +680,16 @@ export function createRoomClient(env = {}) {
       if (reason) return { ok: false, error: reason };
       // 未送信の投稿を先に送る（番組に入れるため）
       await flushPending();
-      if (lost) return { ok: false, lost: true, error: LOST };
+      if (lost) return { ok: false, lost: true, error: lostError() };
       // 画面が番組を待つのは最大100秒（サーバーの待ち時間と同じ）
       const r = await call('POST', `/api/room/${rec.code}/news`, { body: nextDate ? { nextDate } : {}, timeoutMs: 100_000 });
       if (r.status === 404) {
         lost = true;
         return { ok: false, lost: true, error: LOST };
+      }
+      if (r.status === 403) {
+        markRemoved();
+        return { ok: false, lost: true, error: REMOVED };
       }
       if (r.status !== 200 || !r.data) return { ok: false, error: errorOf(r) };
       const program = takeProgram(r.data.program);

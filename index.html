@@ -1203,6 +1203,8 @@
     .room-bar .room-join-box { margin-top: var(--gap-2); }
     .room-bar .room-join-box .field { width: 100%; max-width: 440px; }
     .room-bar .row { margin-bottom: var(--gap-2); }
+    .room-members { list-style: none; margin: var(--gap-2) 0; padding: 0; display: grid; gap: var(--gap-2); }
+    .room-members li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--gap-2); }
     /* コードは、大文字と小文字を区別するので、見分けやすい等幅で入れる */
     #room-code { font-family: var(--font-dot); letter-spacing: 0.05em; }
     .room-count { margin: var(--gap-2) 0 0; font-weight: 700; }
@@ -1250,11 +1252,19 @@
     <div class="row">
       <button id="room-share" type="button" hidden>家族に送る</button>
       <button id="room-join-open" type="button" aria-controls="room-join-box" aria-expanded="false">部屋に入る</button>
+      <button id="room-members-open" type="button" aria-controls="room-members-box" aria-expanded="false" hidden>参加している端末</button>
       <button id="room-leave" type="button" hidden>部屋を出る</button>
       <button id="shelf-open" type="button">本棚</button>
     </div>
+    <!-- 参加している端末の一覧。部屋を作った端末だけに、取り消しとコードの作り直しのボタンを出す -->
+    <div id="room-members-box" class="room-members-box" hidden>
+      <p class="note">この部屋に参加している端末です。名前は、その端末から最後に送った投稿のよびかたです。</p>
+      <ul id="room-members" class="room-members"></ul>
+      <div class="row"><button id="room-rotate" type="button" hidden>部屋のコードを作り直す</button></div>
+      <p id="room-rotate-note" class="note" hidden>作り直すと、古いコードと、まだ使われていない招待のリンクは使えなくなります。参加している端末は、自動で新しいコードに移ります。</p>
+    </div>
     <div id="room-join-box" class="room-join-box" hidden>
-      <p class="label"><label for="room-code">部屋のコード</label></p>
+      <p class="label"><label for="room-code">招待のリンクか、部屋のコード</label></p>
       <div class="row">
         <div class="field"><input id="room-code" type="text" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false"></div>
         <button id="room-enter" type="button">入る</button>

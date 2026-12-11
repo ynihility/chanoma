@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   DEVICE_KEY, ROOM_KEY, SHELF_KEY, SHELF_MAX_ITEMS, SHELF_MAX_BYTES,
-  parseInvite, hasInvite, inviteLink, shiftDate, datesToOffer, datesToFetch, chunk, fitShelf,
+  parseInvite, parseJoin, hasInvite, inviteLink, shiftDate, datesToOffer, datesToFetch, chunk, fitShelf,
   normalizeShelfItem, programForOffer, loadShelf, loadRoomRecord, checkRoomProgram,
   loadDeviceKey, hashDeviceKey, createRoomClient, deviceDay,
 } from '../room.js';
@@ -92,8 +92,16 @@ test('招待リンク: #r= が付いているかは、形が正しくなくて�
   assert.equal(hasInvite(''), false);
 });
 
-test('招待リンク: origin + /#r= + コード', () => {
-  assert.equal(inviteLink('https://chanoma.example', CODE), `https://chanoma.example/#r=${CODE}`);
+test('招待リンク: origin + /#i= + 招待のコード（部屋のコードは入れない）', () => {
+  const INVITE = 'C'.repeat(26);
+  assert.equal(inviteLink('https://chanoma.example', INVITE), `https://chanoma.example/#i=${INVITE}`);
+});
+
+test('招待リンク: #i= の招待のコード（26字）を読む。部屋のコード（22字）や壊れた形は空。#i= も「招待あり」と分かる', () => {
+  const INVITE = 'C'.repeat(26);
+  assert.equal(parseJoin(`#i=${INVITE}`), INVITE);
+  for (const bad of ['', '#i=', `#i=${CODE}`, `#i=${INVITE}x`, `#r=${INVITE}`, null]) assert.equal(parseJoin(bad), '', String(bad));
+  assert.equal(hasInvite('#i=abc'), true);
 });
 
 test('日付: shiftDate は端末の時計を使わず、月またぎ・年またぎも数える', () => {
@@ -260,9 +268,10 @@ test('部屋を作る: 201 のコードを保存し、入った状態になる�
   assert.equal(client.inRoom(), false);
   assert.deepEqual(await client.create(), { ok: true });
   assert.equal(client.inRoom(), true);
-  assert.equal(client.link(), `https://chanoma.example/#r=${CODE}`);
   assert.equal(JSON.parse(storage.getItem(ROOM_KEY)).code, CODE);
-  assert.deepEqual(server.calls[0].body, {});
+  // 作った端末として名乗るため、端末の鍵のハッシュを本文とヘッダーの両方に付ける（鍵そのものは送らない）
+  assert.ok(isDeviceHash(server.calls[0].body.device));
+  assert.equal(server.calls[0].headers['X-Chanoma-Device'], server.calls[0].body.device);
   assert.equal(server.calls[0].path, '/api/room');
   // 形が正しくないコードが返ったら、入らない
   const bad = fakeServer(() => ({ status: 201, body: { code: 'short' } }));
@@ -938,8 +947,9 @@ function gatedServer(handler) {
 function gatedClient(server) {
   return createRoomClient({ storage: memoryStorage(), fetch: server.fetch, subtle: crypto.webcrypto.subtle, randomValues: (a) => crypto.getRandomValues(a), origin: 'https://chanoma.example' });
 }
-// 止めた通信が fetch に届くまで、少し待つ
-const tick = () => new Promise((resolve) => setImmediate(resolve));
+// 止めた通信が fetch に届くまで、少し待つ。どの通信も、送る前に端末の鍵のハッシュ（暗号の計算で、終わるまでに数回の待ちが入る）を
+// 待つので、1回の setImmediate では届かないことがある。短い時間で待つ
+const tick = () => new Promise((resolve) => setTimeout(resolve, 20));
 
 // 端末の時計のかわり。JST の「年-月-日 時:分」を渡すと、そのミリ秒を返す
 const jst = (text) => Date.parse(`${text.replace(' ', 'T')}:00+09:00`);
@@ -1265,4 +1275,96 @@ test('未送信の投稿を送っている途中で別の部屋に入っても�
   assert.deepEqual(await syncing, { ok: false });
   assert.equal(client.isLost(), false);
   assert.equal(client.code(), OTHER);
+});
+
+// ---- 端末の管理（招待・一覧・取り消し・コードの作り直し） ----
+const INVITE = 'C'.repeat(26);
+
+test('招待で入る: 形が違う招待は送らない。200 のコードで入り、404 は notFound', async () => {
+  const server = fakeServer(({ body }) => (body?.invite === INVITE ? { status: 200, body: { code: CODE } } : { status: 404, body: { error: 'この招待は、もう使えません。' } }));
+  const { client, storage } = newClient(server);
+  assert.equal((await client.join('short')).ok, false);
+  assert.equal(server.calls.length, 0);
+  const miss = await client.join('D'.repeat(26));
+  assert.equal(miss.notFound, true);
+  assert.equal(client.inRoom(), false);
+  assert.deepEqual(await client.join(INVITE), { ok: true });
+  assert.equal(JSON.parse(storage.getItem(ROOM_KEY)).code, CODE);
+  // 入るときに送るのは鍵のハッシュ（鍵そのものではない）
+  const last = server.calls.at(-1);
+  assert.equal(last.path, '/api/room/join');
+  assert.ok(isDeviceHash(last.body.device));
+  assert.equal(last.headers['X-Chanoma-Device'], last.body.device);
+  assert.deepEqual(await client.join(INVITE), { ok: true, same: true });
+});
+
+test('招待を作る: 201 なら #i= のリンク。403 なら取り消された端末として印を付ける', async () => {
+  let status = 201;
+  const server = fakeServer(({ path }) => (path.endsWith('/invites') ? (status === 201 ? { status, body: { invite: INVITE, expiresAt: 5 } } : { status, body: { error: 'x' } }) : okSync()));
+  const { client } = newClient(server);
+  await client.enter(CODE);
+  assert.deepEqual(await client.invite(), { ok: true, url: `https://chanoma.example/#i=${INVITE}`, expiresAt: 5 });
+  status = 403;
+  assert.equal((await client.invite()).ok, false);
+  assert.equal(client.isRemoved(), true);
+});
+
+test('一覧と取り消し: 決まった項目だけを返す。番号の形が違えば送らない', async () => {
+  const server = fakeServer(({ method, path }) => {
+    if (path.endsWith('/members')) return { status: 200, body: { creator: true, members: [{ id: 'abcdEFGH', label: 'まご', creator: false, self: false, d: 'secret' }, { id: 'bad', label: 'x' }] } };
+    if (method === 'DELETE') return { status: 200, body: { ok: true } };
+    return okSync();
+  });
+  const { client } = newClient(server);
+  await client.enter(CODE);
+  assert.deepEqual(await client.members(), { ok: true, creator: true, members: [{ id: 'abcdEFGH', label: 'まご', creator: false, self: false }] });
+  const before = server.calls.length;
+  assert.equal((await client.removeMember('../x')).ok, false);
+  assert.equal(server.calls.length, before);
+  assert.deepEqual(await client.removeMember('abcdEFGH'), { ok: true });
+  assert.equal(server.calls.at(-1).path, `/api/room/${CODE}/members/abcdEFGH`);
+});
+
+test('コードの作り直し: 409 と新しいコードが返ったら、新しいコードに移って1回だけ送り直す。本棚も付け替える', async () => {
+  // 入ったあとで、サーバーの部屋のコードが作り直されたことにする
+  let moved = false;
+  const server = fakeServer(({ path }) => (moved && path.startsWith(`/api/room/${CODE}`) ? { status: 409, body: { error: 'x', moved: OTHER } } : okSync()));
+  const storage = memoryStorage();
+  storage.setItem(SHELF_KEY, JSON.stringify({ v: 1, items: [{ ...shelfItem(YESTERDAY), room: CODE }] }));
+  const { client } = newClient(server, { storage });
+  await client.enter(CODE);
+  moved = true;
+  const before = server.calls.length;
+  const r = await client.sync();
+  assert.equal(server.calls.length - before, 2);
+  assert.equal(r.ok, true);
+  assert.equal(client.code(), OTHER);
+  assert.equal(JSON.parse(storage.getItem(ROOM_KEY)).code, OTHER);
+  assert.ok(server.calls.at(-1).path.startsWith(`/api/room/${OTHER}?`));
+  assert.equal(JSON.parse(storage.getItem(SHELF_KEY)).items[0].room, OTHER);
+});
+
+test('作った端末の作り直し: 200 の新しいコードに移る', async () => {
+  const server = fakeServer(({ path }) => (path.endsWith('/rotate') ? { status: 200, body: { code: OTHER } } : okSync()));
+  const { client } = newClient(server);
+  await client.enter(CODE);
+  assert.deepEqual(await client.rotate(), { ok: true });
+  assert.equal(client.code(), OTHER);
+});
+
+test('取り消された端末: 同期が 403 なら removed。投稿は残し、新しい招待で入れば印は消える', async () => {
+  let gone = false;
+  const server = fakeServer(({ path }) => {
+    if (path === '/api/room/join') return { status: 200, body: { code: CODE } };
+    return gone && path.startsWith(`/api/room/${CODE}?`) ? { status: 403, body: { error: 'x' } } : okSync();
+  });
+  const { client } = newClient(server);
+  await client.enter(CODE);
+  gone = true;
+  const r = await client.sync();
+  assert.equal(r.lost, true);
+  assert.equal(client.isRemoved(), true);
+  gone = false;
+  assert.deepEqual(await client.join(INVITE), { ok: true });
+  assert.equal(client.isRemoved(), false);
 });

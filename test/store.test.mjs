@@ -101,12 +101,13 @@ async function stopApp(app) {
 async function call(method, p, body, headers = {}) {
   const res = await fetch(BASE + p, {
     method,
-    headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), ...headers },
+    // 部屋の入口には、参加している端末であることを示すヘッダーを付ける
+    headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), 'x-chanoma-device': DEVICE, ...headers },
     body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   return { status: res.status, json: await res.json().catch(() => null) };
 }
-const newRoom = async () => (await call('POST', '/api/room', {})).json.code;
+const newRoom = async () => (await call('POST', '/api/room', { device: DEVICE })).json.code;
 const sendPost = (code, post) => call('POST', `/api/room/${code}/posts`, { post, device: DEVICE });
 
 // 一時フォルダに、テストごとの DB ファイルを作る
@@ -156,7 +157,7 @@ test('消した投稿は、起動し直しても戻らない', async () => {
     code = await newRoom();
     await sendPost(code, A);
     await sendPost(code, C);
-    assert.equal((await call('DELETE', `/api/room/${code}/posts/a1`, undefined, { 'X-Chanoma-Device': DEVICE })).status, 200);
+    assert.equal((await call('DELETE', `/api/room/${code}/posts/a1`)).status, 200);
   } finally {
     await stopApp(app);
   }

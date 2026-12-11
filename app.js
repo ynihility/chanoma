@@ -4,7 +4,7 @@ import {
   STORAGE_KEY, MAX_POSTS, TODAY_TOPICS, NEXT_TOPICS, WISH_DATE_TOPIC, HEADLINES, ANIMALS, STAMPS,
   DEFAULT_ROLES, cleanPosts, cleanPost, cleanDate, cleanRoles, checkNews, checkPostWords, reasonFact, loadState, serializeState,
 } from './safe.js';
-import { createRoomClient, parseInvite, hasInvite, SYNC_MS } from './room.js';
+import { createRoomClient, parseInvite, parseJoin, hasInvite, SYNC_MS } from './room.js';
 import { play, setMuted, hostBlips, stopBlips } from './sound.js';
 import { voiceSupported, listen } from './voice.js';
 import { spriteCanvas } from './pixel.js';
@@ -1502,6 +1502,8 @@ let roomCount = 0;
 let roomStatus = 'ok';
 // 「部屋に入る」の入力欄を開いているか
 let joinOpen = false;
+// 「参加している端末」の一覧を開いているか
+let membersOpen = false;
 // 投稿を部屋へ送っている最中か（二重に送らないため）
 let sending = false;
 
@@ -1530,12 +1532,17 @@ function renderRoom() {
   const lost = inRoom && rc.isLost();
   let status;
   if (!inRoom) status = rc.unsupported() || 'いまは、この端末の中だけで使っています。家族とつなぐときは、「部屋に入る」を押してください。';
+  else if (lost && rc.isRemoved()) status = 'この端末は、部屋から外されました。もう一度入るときは、部屋の人に新しい招待のリンクを送ってもらってください。投稿と本棚は、この端末に残っています。';
   else if (lost) status = '部屋が、サーバーに見つかりません。新しい部屋を作って、招待を送り直してください。投稿と本棚は、この端末に残っています。';
   else if (roomStatus === 'offline') status = '部屋に入っています。いまはつながっていません。つながると、自動でそろえます。';
   else status = '部屋に入っています。家族の投稿と番組は、部屋でそろいます。';
   $('room-status').textContent = status;
   $('room-share').hidden = !inRoom || lost;
   $('room-leave').hidden = !inRoom;
+  $('room-members-open').hidden = !inRoom || lost;
+  if (!inRoom || lost) membersOpen = false;
+  $('room-members-box').hidden = !membersOpen;
+  $('room-members-open').setAttribute('aria-expanded', String(membersOpen));
   $('room-join-box').hidden = !joinOpen;
   $('room-join-open').setAttribute('aria-expanded', String(joinOpen));
   // 部屋のことばの行き先は、入る前の画面と、入っているあいだ、いつも出す
@@ -1719,6 +1726,7 @@ function onRoomChanged() {
   roomCount = 0;
   roomStatus = 'ok';
   joinOpen = false;
+  membersOpen = false;
   roomSay('');
   renderRoom();
   renderPosts();
@@ -1756,7 +1764,19 @@ async function joinRoom(code, ask) {
   return { ...r, carried };
 }
 
-// 招待リンク（#r=コード）で開いたとき。確かめてから入り、入ったあとは URL から #r= を消す
+// 招待のコードで部屋に入る。ask が true のときは、確かめてから入る
+async function joinInvite(invite, ask) {
+  if (ask && !confirm(rc.inRoom() ? SWITCH_ASK : JOIN_ASK)) return { ok: false, cancelled: true };
+  const carry = carryIfLost();
+  roomSay(`部屋に入っています…${WAKE_NOTE}`);
+  const r = await rc.join(invite);
+  if (!r.ok || r.same) return r;
+  const carried = requeueCarry(carry);
+  onRoomChanged();
+  return { ...r, carried };
+}
+
+// 招待リンク（#i=招待のコード。前の形は #r=部屋のコード）で開いたとき。確かめてから入り、入ったあとは URL から消す
 function clearInviteHash() {
   try {
     history.replaceState(null, '', location.pathname + location.search);
@@ -1766,9 +1786,21 @@ function clearInviteHash() {
 }
 async function handleInvite() {
   if (!hasInvite(location.hash)) return;
+  const invite = parseJoin(location.hash);
   const code = parseInvite(location.hash);
   // 確かめる前に、コードを URL に残さない（履歴に残るため）。コードはこの関数の中だけで持つ
   clearInviteHash();
+  if (invite) {
+    const reason = rc.unsupported();
+    if (reason) {
+      roomSay(reason);
+      return;
+    }
+    const r = await joinInvite(invite, true);
+    if (r.ok) roomSay(r.same ? 'いま入っている部屋です。' : `部屋に入りました。${carryNote(r.carried)}`);
+    else if (!r.cancelled) roomSay(r.error);
+    return;
+  }
   if (!code) {
     roomSay('招待のリンクの形が正しくありません。もう一度、送ってもらってください。');
     return;
@@ -1786,6 +1818,11 @@ async function handleInvite() {
   // 部屋が無い（404）ときは、やり直しても入れない。それ以外は、URL からコードを消したあとでも、あとで入れるよう、コード欄に残す
   if (r.notFound) {
     roomSay('この部屋は、もう無いようです。招待を送った人に、新しい招待を頼んでください。');
+    return;
+  }
+  // 前の形の招待（部屋のコード）では、まだ参加していない端末は入れない
+  if (r.notMember) {
+    roomSay('この招待は、前の形のリンクです。部屋の人に、「家族に送る」で新しい招待を送ってもらってください。');
     return;
   }
   $('room-code').value = code;
@@ -1929,13 +1966,16 @@ async function enterByCode() {
     roomSay('部屋のコードを入れてください。');
     return;
   }
-  // 招待のリンクをそのまま貼られたときは、「#r=」からコードを取り出す。取り出せなければ、打たれた文字のまま確かめる
-  const at = typed.indexOf('#r=');
-  const code = (at >= 0 && parseInvite(typed.slice(at).split(/\s/)[0])) || typed;
+  // 招待のリンクをそのまま貼られたときは、「#i=」（招待）か「#r=」（部屋のコード）を取り出す。
+  // 取り出せなければ、打たれた文字のまま確かめる。招待のコードは26字、部屋のコードは22字なので、長さで見分ける
+  const hashAt = typed.search(/#[ir]=/);
+  const hash = hashAt >= 0 ? typed.slice(hashAt).split(/\s/)[0] : '';
+  const invite = parseJoin(hash) || (typed.length === 26 ? typed : '');
+  const code = parseInvite(hash) || typed;
   joining = true;
   try {
     // 別の部屋に入っているときだけ、確かめる（入っていないときは、入るために打ったので）
-    const r = await joinRoom(code, rc.inRoom());
+    const r = invite ? await joinInvite(invite, rc.inRoom()) : await joinRoom(code, rc.inRoom());
     if (r.ok) {
       $('room-code').value = '';
       roomSay(r.same ? 'いま入っている部屋です。' : `部屋に入りました。${carryNote(r.carried)}`);
@@ -1985,10 +2025,18 @@ $('room-leave').addEventListener('click', () => {
 
 // 招待を送る。スマホの共有の画面が使えればそれで、使えなければコピーする
 $('room-share').addEventListener('click', async () => {
-  const url = rc.link();
-  if (!url) return;
+  if (!roomOn()) return;
   play('tap');
-  const text = 'ちゃのまの、家族の部屋にさそいます。このリンクを開くと、部屋に入れます。';
+  // 招待は、押すたびにサーバーで作る（24時間で使えなくなる）
+  const made = await rc.invite();
+  if (!made.ok) {
+    play('error');
+    roomSay(made.error);
+    renderRoom();
+    return;
+  }
+  const url = made.url;
+  const text = 'ちゃのまの、家族の部屋にさそいます。このリンクを開くと、部屋に入れます（24時間で使えなくなります）。';
   roomSay('');
   if (navigator.share) {
     try {
@@ -2009,6 +2057,55 @@ $('room-share').addEventListener('click', async () => {
     $('room-link').hidden = false;
     $('room-link').select();
   }
+});
+
+// 参加している端末の一覧を出す。部屋を作った端末には、ほかの端末の「取り消す」と、コードの作り直しを出す
+async function renderMembers() {
+  const list = $('room-members');
+  const r = await rc.members();
+  if (!membersOpen) return;
+  if (!r.ok) {
+    list.replaceChildren();
+    roomSay(r.error);
+    renderRoom();
+    return;
+  }
+  $('room-rotate').hidden = !r.creator;
+  $('room-rotate-note').hidden = !r.creator;
+  list.replaceChildren(...r.members.map((m) => {
+    const li = el('li');
+    const marks = [m.self ? 'この端末' : '', m.creator ? '部屋を作った端末' : ''].filter(Boolean);
+    li.append(el('span', `${m.label || 'まだ投稿していない端末'}${marks.length ? `（${marks.join('・')}）` : ''}`));
+    if (r.creator && !m.self && !m.creator) {
+      const b = el('button', '取り消す');
+      b.type = 'button';
+      b.addEventListener('click', async () => {
+        if (!confirm(`「${m.label || 'まだ投稿していない端末'}」の端末を、部屋から外しますか？\nその端末は、もう投稿も番組の受け取りもできなくなります。\nまだ使われていない招待のリンクも、使えなくなります。`)) return;
+        play('tap');
+        const done = await rc.removeMember(m.id);
+        roomSay(done.ok ? '端末を部屋から外しました。まだ使われていない招待のリンクも、使えなくなりました。' : done.error);
+        renderMembers();
+      });
+      li.append(b);
+    }
+    return li;
+  }));
+}
+
+$('room-members-open').addEventListener('click', () => {
+  play('tap');
+  membersOpen = !membersOpen;
+  roomSay('');
+  renderRoom();
+  if (membersOpen) renderMembers();
+});
+
+$('room-rotate').addEventListener('click', async () => {
+  if (!confirm('部屋のコードを作り直しますか？\n古いコードと、まだ使われていない招待のリンクは、使えなくなります。参加している端末は、自動で新しいコードに移ります。')) return;
+  play('tap');
+  const r = await rc.rotate();
+  roomSay(r.ok ? '部屋のコードを作り直しました。新しく家族を招くときは、「家族に送る」で招待を送ってください。' : r.error);
+  if (r.ok) renderMembers();
 });
 
 // ---- つなぐ ----

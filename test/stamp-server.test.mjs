@@ -84,10 +84,11 @@ after(async () => {
   await new Promise((r) => fake.close(r));
 });
 
-async function call(method, path, body) {
+// as は、ヘッダーで名乗る端末（部屋の入口は、参加している端末であることを確かめる）
+async function call(method, path, body, as = OWNER) {
   const res = await fetch(`http://127.0.0.1:${APP_PORT}${path}`, {
     method,
-    headers: body !== undefined ? { 'content-type': 'application/json' } : {},
+    headers: { ...(body !== undefined ? { 'content-type': 'application/json' } : {}), 'x-chanoma-device': as },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
   const text = await res.text();
@@ -96,8 +97,24 @@ async function call(method, path, body) {
   return { status: res.status, text, json };
 }
 const device = () => crypto.createHash('sha256').update(`stamp-test-${Math.random()}`).digest('hex');
-const newRoom = async () => (await call('POST', '/api/room', {})).json.code;
-const postTo = (code, post) => call('POST', `/api/room/${code}/posts`, { post, device: device() });
+// 部屋を作る端末。どの部屋も、この端末が作る
+const OWNER = device();
+const newRoom = async () => (await call('POST', '/api/room', { device: OWNER })).json.code;
+// 投稿する端末は、招待で部屋に入れてから使う。1台の端末の投稿は1分10件までなので、9件ごとに次の端末に替える
+const posters = new Map();
+async function posterFor(code) {
+  const p = posters.get(code) ?? { device: '', used: 9 };
+  if (p.used >= 9) {
+    const invite = (await call('POST', `/api/room/${code}/invites`, {})).json.invite;
+    p.device = device();
+    p.used = 0;
+    await call('POST', '/api/room/join', { invite, device: p.device });
+  }
+  p.used++;
+  posters.set(code, p);
+  return p.device;
+}
+const postTo = async (code, post) => call('POST', `/api/room/${code}/posts`, { post, device: await posterFor(code) });
 
 test('部屋への投稿: 6 種のスタンプは、どれも 200 で入り、読むと kind と stamp がそのまま返る', async () => {
   const code = await newRoom();

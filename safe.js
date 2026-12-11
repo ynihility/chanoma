@@ -609,8 +609,15 @@ const ROOM_CODE_PATTERN = /^[A-Za-z0-9]{22}$/;
 // 端末の鍵のハッシュ（SHA-256 を小文字の16進数にした64字）
 const DEVICE_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
+// 招待のコードは、部屋のコードと取り違えないよう、長さを変えて英数字26字にする（サーバーが乱数で作る。24時間で使えなくなる）
+const INVITE_PATTERN = /^[A-Za-z0-9]{26}$/;
+// 参加している端末を、画面で指すための番号（英数字8字）。端末の鍵のハッシュは、ほかの人に見せない
+const MEMBER_ID_PATTERN = /^[A-Za-z0-9]{8}$/;
+
 export const isRoomCode = (value) => typeof value === 'string' && ROOM_CODE_PATTERN.test(value);
 export const isDeviceHash = (value) => typeof value === 'string' && DEVICE_HASH_PATTERN.test(value);
+export const isInviteCode = (value) => typeof value === 'string' && INVITE_PATTERN.test(value);
+export const isMemberId = (value) => typeof value === 'string' && MEMBER_ID_PATTERN.test(value);
 // 日付の鍵（YYYY-MM-DD）。形だけでなく、存在する日付かも確かめる
 export function isDateKey(value) {
   if (typeof value !== 'string') return false;
