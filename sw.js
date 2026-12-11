@@ -77,3 +77,22 @@ async function networkFirst(req) {
     throw err;
   }
 }
+
+// 通知（中身なし）。サーバーは「番組ができた」ことだけを知らせるので、文はここで決めたものを出す。
+// waitUntil の中で出さないと、ブラウザが代わりに決まった文の通知を出してしまう
+self.addEventListener('push', (event) => {
+  event.waitUntil(
+    self.registration.showNotification('ちゃのま', { body: '今夜の番組ができました', icon: '/icon-192.png', tag: 'chanoma-program' }),
+  );
+});
+
+// 通知を押したら、開いている画面があればそれを前に出し、なければ開く
+self.addEventListener('notificationclick', (event) => {
+  event.notification.close();
+  event.waitUntil(
+    clients.matchAll({ type: 'window', includeUncontrolled: true }).then((list) => {
+      const open = list.find((c) => new URL(c.url).origin === self.location.origin);
+      return open ? open.focus() : clients.openWindow('/');
+    }),
+  );
+});

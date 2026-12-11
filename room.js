@@ -525,6 +525,30 @@ export function createRoomClient(env = {}) {
       const r = await call('DELETE', `/api/room/${rec.code}/members/${id}`);
       return r.status === 200 ? { ok: true } : { ok: false, error: errorOf(r) };
     },
+    // 通知の公開鍵と、この端末が通知を受けるか。{ ok, key（通知を使わないサーバーでは null）, on }
+    async pushStatus() {
+      if (!rec || lost) return { ok: false };
+      const r = await call('GET', `/api/room/${rec.code}/push`);
+      if (r.status === 200 && r.data && typeof r.data === 'object') {
+        const key = typeof r.data.key === 'string' && /^[A-Za-z0-9_-]{87}$/.test(r.data.key) ? r.data.key : null;
+        return { ok: true, key, on: r.data.on === true };
+      }
+      if (r.status === 403) markRemoved();
+      return { ok: false };
+    },
+    // この端末の通知の送り先を、部屋に置く（ブラウザが作った送り先は、いつも https）
+    async pushOn(endpoint) {
+      if (!rec || lost) return { ok: false, error: '部屋に入っていません。' };
+      if (typeof endpoint !== 'string' || !endpoint.startsWith('https://') || endpoint.length > 1024) return { ok: false, error: GENERIC };
+      const r = await call('PUT', `/api/room/${rec.code}/push`, { body: { endpoint } });
+      return r.status === 200 ? { ok: true } : { ok: false, error: errorOf(r) };
+    },
+    // この端末の通知をやめる
+    async pushOff() {
+      if (!rec) return { ok: false, error: '部屋に入っていません。' };
+      const r = await call('DELETE', `/api/room/${rec.code}/push`);
+      return r.status === 200 ? { ok: true } : { ok: false, error: errorOf(r) };
+    },
     // 部屋のコードを作り直す（部屋を作った端末だけ）。ほかの参加している端末は、次の同期で新しいコードに移る
     async rotate() {
       if (!rec || lost) return { ok: false, error: '部屋に入っていません。' };

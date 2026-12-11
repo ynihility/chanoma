@@ -121,3 +121,60 @@ test('フォント: 控えにあれば、サーバーに取りに行かない', 
   await sw.dispatch('/fonts/DotGothic16-Regular.ttf');
   assert.equal(sw.fetched.length, before);
 });
+
+// 通知の受け口を試すための読み込み。開いている画面（windows）を偽物にする
+function loadPush(windows = []) {
+  const handlers = {};
+  const shown = [];
+  const opened = [];
+  const context = {
+    self: {
+      location: { origin: ORIGIN },
+      addEventListener: (type, fn) => (handlers[type] = fn),
+      registration: { showNotification: async (title, opts) => shown.push({ title, opts }) },
+    },
+    clients: {
+      matchAll: async () => windows,
+      openWindow: async (url) => opened.push(url),
+    },
+    caches: fakeCaches(),
+    URL,
+    Response,
+    fetch: async () => new Response(''),
+  };
+  vm.runInNewContext(SOURCE, context);
+  // 受け口を呼び、waitUntil に渡された約束を待つ（渡されなければ null を返す）
+  const fire = async (type, extra = {}) => {
+    let wait = null;
+    handlers[type]({ waitUntil: (p) => (wait = p), ...extra });
+    if (wait) await wait;
+    return wait;
+  };
+  return { shown, opened, fire };
+}
+
+test('通知が届いたら: 決まった文の通知を、waitUntil の中で出す（届いた中身は使わない）', async () => {
+  const sw = loadPush();
+  const wait = await sw.fire('push', { data: { text: () => 'ほかの文' } });
+  assert.ok(wait);
+  assert.equal(sw.shown.length, 1);
+  assert.equal(sw.shown[0].title, 'ちゃのま');
+  assert.equal(sw.shown[0].opts.body, '今夜の番組ができました');
+  assert.equal(sw.shown[0].opts.icon, '/icon-192.png');
+  assert.equal(sw.shown[0].opts.tag, 'chanoma-program');
+});
+
+test('通知を押したら: 開いている画面を前に出す。なければ / を開く。ほかのサイトの画面は使わない', async () => {
+  let closed = 0;
+  const notification = { close: () => closed++ };
+  let focused = 0;
+  const mine = { url: `${ORIGIN}/#x`, focus: async () => focused++ };
+  const a = loadPush([{ url: 'https://other.example/', focus: async () => assert.fail('ほかのサイト') }, mine]);
+  await a.fire('notificationclick', { notification });
+  assert.equal(closed, 1);
+  assert.equal(focused, 1);
+  assert.deepEqual(a.opened, []);
+  const b = loadPush([]);
+  await b.fire('notificationclick', { notification });
+  assert.deepEqual(b.opened, ['/']);
+});

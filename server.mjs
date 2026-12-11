@@ -15,6 +15,7 @@ import {
 } from './safe.js';
 import { iconPng } from './icon.mjs';
 import { openStore } from './store.mjs';
+import { loadVapid, isPushEndpoint, sendPush } from './push.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
 // 公開の形かどうか。公開では、ほかの端末（家族のスマホ）から届くように 0.0.0.0 で待ち受ける。
@@ -594,6 +595,12 @@ function clientIp(req) {
 // 部屋の保存先。CHANOMA_DB（SQLite のファイルの場所）を指定したときだけ、変わるたびに書き、起動のときに読み戻す。
 // 指定がなければ store は null で、部屋はメモリだけに置く（サーバーが止まると忘れる）
 const store = await openStore(process.env.CHANOMA_DB);
+// 通知（Web Push）。鍵の組がそろい、組になっているときだけ使う。ログには変数名だけを出し、値は出さない
+const vapid = loadVapid({ publicKey: process.env.CHANOMA_VAPID_PUBLIC, privateKey: process.env.CHANOMA_VAPID_PRIVATE, subject: process.env.CHANOMA_VAPID_SUBJECT });
+if (vapid.error) console.log(`[push] 通知は使いません（${vapid.error}）`);
+// テストで、ローカルに立てた偽の通知の送り先を許す。公開の形では使わない
+const PUSH_TEST_ORIGIN = PUBLIC ? '' : process.env.CHANOMA_PUSH_TEST_ORIGIN ?? '';
+const PUSH_OFF = 'このサーバーでは、通知を使えません。';
 const rooms = new Map();
 const loaded = store?.load();
 if (loaded) {
@@ -609,6 +616,7 @@ if (loaded) {
       lastAt: Number(saved.lastAt) || 0,
       members: Array.isArray(saved.members) ? saved.members : [],
       invites: Array.isArray(saved.invites) ? saved.invites : [],
+      notifiedDay: typeof saved.notifiedDay === 'string' ? saved.notifiedDay : '',
     });
   }
   console.log(`[store] 保存してある部屋を ${rooms.size} 室読み戻しました`);
@@ -783,7 +791,7 @@ async function createRoom(req, res, ip) {
   const room = {
     code, posts: [], programs: new Map(), generating: null, tries: { day: '', count: 0 }, touchedAt: now(), lastAt: 0,
     members: [{ d: input.device, m: randomCode(8), at: now(), creator: true, label: '' }],
-    invites: [],
+    invites: [], notifiedDay: '',
   };
   rooms.set(code, room);
   saveRoom(room);
@@ -878,7 +886,8 @@ function waitForProgram(gen, res) {
 // POST /api/room/:code/news: きょうの番組を返す。なければ、部屋の投稿で作る。{ nextDate? }
 async function makeRoomNews(req, code, res) {
   const input = await readJson(req);
-  const room = findRoom(code, headerDevice(req));
+  const requester = headerDevice(req);
+  const room = findRoom(code, requester);
   if (!input || typeof input !== 'object' || Array.isArray(input)) throw new PublicError(400, '投稿の形が正しくありません。');
   const dateCheck = cleanDate(input.nextDate);
   if (!dateCheck.ok) throw new PublicError(400, dateCheck.error);
@@ -921,6 +930,7 @@ async function makeRoomNews(req, code, res) {
         touchRoom(room);
         saveRoom(room);
         console.log(`[room] きょうの番組を置きました（${shortCode(code)}、${data.posts.length}件）`);
+        notifyRoom(room, today, requester);
         return program;
       } finally {
         // 失敗した約束を残すと、その部屋はその日、作り直せなくなる。成功でも失敗でも、約束は外す
@@ -933,6 +943,61 @@ async function makeRoomNews(req, code, res) {
   }
   const program = await waitForProgram(gen, res);
   sendJson(res, 200, { made: true, program: publicProgram(gen.day, program) });
+}
+
+// きょうの番組ができたことを、通知を受ける端末に知らせる。部屋ごとに1日1回だけで、番組を頼んだ端末には送らない。
+// 送り終わりは待たない（番組の返事を遅らせないため）。送り先の失敗で、サーバーを止めない
+function notifyRoom(room, today, requester) {
+  if (vapid.error || room.notifiedDay === today) return;
+  room.notifiedDay = today;
+  saveRoom(room);
+  for (const member of room.members.filter((m) => m.push && !sameKey(m.d, requester))) {
+    const endpoint = member.push;
+    sendPush(endpoint, vapid)
+      .then((status) => {
+        // 送り先がもう無い（購読が切れた）ときは、その端末の送り先を忘れる。部屋が消えていたら保存しない
+        if (status === 404 || status === 410) {
+          if (member.push === endpoint) delete member.push;
+          if (rooms.get(room.code) === room) saveRoom(room);
+        } else if (status === 401 || status === 403) {
+          console.log('[push] 通知を断られました。CHANOMA_VAPID_PUBLIC と CHANOMA_VAPID_PRIVATE を確かめてください');
+        } else if (status < 200 || status >= 300) {
+          console.log(`[push] 通知を送れませんでした（${status}）`);
+        }
+      })
+      .catch(() => {});
+  }
+}
+
+// GET /api/room/:code/push: 通知の公開鍵と、この端末が通知を受けるか。{ key, on }（通知を使わないサーバーでは key が null）
+function getPush(req, code, res) {
+  const device = headerDevice(req);
+  const room = findRoom(code, device);
+  sendJson(res, 200, { key: vapid.error ? null : vapid.publicKey, on: Boolean(memberOf(room, device).push) });
+}
+// PUT /api/room/:code/push: この端末の通知の送り先を置く。{ endpoint }。送り先は、ブラウザの通知の窓口だけを受け付ける
+async function putPush(req, code, res) {
+  const input = await readJson(req);
+  const device = headerDevice(req);
+  const room = findRoom(code, device);
+  if (vapid.error) throw new PublicError(404, PUSH_OFF);
+  if (!input || typeof input !== 'object' || !isPushEndpoint(input.endpoint, { testOrigin: PUSH_TEST_ORIGIN })) {
+    throw new PublicError(400, 'この通知の送り先は使えません。');
+  }
+  memberOf(room, device).push = input.endpoint;
+  saveRoom(room);
+  sendJson(res, 200, { ok: true });
+}
+// DELETE /api/room/:code/push: この端末の通知をやめる
+function deletePush(req, code, res) {
+  const device = headerDevice(req);
+  const room = findRoom(code, device);
+  const member = memberOf(room, device);
+  if (member.push) {
+    delete member.push;
+    saveRoom(room);
+  }
+  sendJson(res, 200, { ok: true });
 }
 
 // GET /api/room/:code/shelf?dates=2026-11-01,2026-11-02: 本棚の番組を取る（1回10本まで）。あるものだけ返す
@@ -1103,6 +1168,12 @@ async function handleRoom(req, res, pathname, url) {
   if (part === 'news' && segs.length === 2) {
     expect('POST');
     return makeRoomNews(req, code, res);
+  }
+  if (part === 'push' && segs.length === 2) {
+    expect('GET', 'PUT', 'DELETE');
+    if (req.method === 'GET') return getPush(req, code, res);
+    if (req.method === 'PUT') return putPush(req, code, res);
+    return deletePush(req, code, res);
   }
   if (part === 'shelf' && segs.length === 2) {
     expect('GET');

@@ -1504,6 +1504,14 @@ let roomStatus = 'ok';
 let joinOpen = false;
 // 「参加している端末」の一覧を開いているか
 let membersOpen = false;
+// 通知（Web Push）。安全な接続（https か localhost）で、ブラウザが通知と Service Worker に対応しているときだけ使う。
+// iPhone の Safari は、ホーム画面に追加したときだけ PushManager があるので、そのときだけボタンが出る
+const pushSupported = window.isSecureContext && 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+// pushFor: 通知の状態を確かめた部屋のコード。pushKey: サーバーの公開鍵（通知を使わないサーバーでは null）。pushOn: この端末が通知を受けるか
+let pushFor = '';
+let pushKey = null;
+let pushOn = false;
+let pushChecking = false;
 // 投稿を部屋へ送っている最中か（二重に送らないため）
 let sending = false;
 
@@ -1540,6 +1548,11 @@ function renderRoom() {
   $('room-share').hidden = !inRoom || lost;
   $('room-leave').hidden = !inRoom;
   $('room-members-open').hidden = !inRoom || lost;
+  // 通知のボタンは、ブラウザが対応していて、サーバーが通知を使えると分かってから出す
+  const pushReady = inRoom && !lost && pushSupported && pushFor === rc.code() && pushKey !== null;
+  $('room-push').hidden = !pushReady;
+  $('room-push').textContent = pushOn ? '知らせをやめる' : '番組ができたら知らせる';
+  if (inRoom && !lost && pushSupported && pushFor !== rc.code()) refreshPush();
   if (!inRoom || lost) membersOpen = false;
   $('room-members-box').hidden = !membersOpen;
   $('room-members-open').setAttribute('aria-expanded', String(membersOpen));
@@ -2018,6 +2031,10 @@ $('room-create').addEventListener('click', async () => {
 $('room-leave').addEventListener('click', () => {
   if (!confirm('部屋を出ますか？\n部屋のコードを忘れます。もう一度入るには、招待のリンクかコードが要ります。投稿と本棚は、この端末に残ります。')) return;
   play('tap');
+  // 出た部屋の通知が届き続けないよう、通知をやめると伝える（返事は待たない。送り先は、出る前の部屋のコードで決まる）
+  if (pushOn) rc.pushOff().catch(() => {});
+  pushOn = false;
+  pushFor = '';
   rc.leave();
   onRoomChanged();
   roomSay('部屋を出ました。');
@@ -2098,6 +2115,76 @@ $('room-members-open').addEventListener('click', () => {
   roomSay('');
   renderRoom();
   if (membersOpen) renderMembers();
+});
+
+// 通知の状態を、サーバーに確かめる。失敗したら、次に画面を描くときに確かめ直す
+async function refreshPush() {
+  if (pushChecking) return;
+  pushChecking = true;
+  const code = rc.code();
+  const r = await rc.pushStatus();
+  pushChecking = false;
+  if (!r.ok || rc.code() !== code) return;
+  pushFor = code;
+  pushKey = r.key;
+  // 端末の設定で通知を止められていたら、受けていないものとして出す（押せば、もう一度許可を聞ける）
+  pushOn = r.on && Notification.permission === 'granted';
+  renderRoom();
+}
+
+// base64url の公開鍵を、購読に渡すバイト列にする
+function keyBytes(text) {
+  const bin = atob(text.replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(bin, (c) => c.charCodeAt(0));
+}
+// Service Worker の用意を待つ。登録できていないと、いつまでも待つことになるので、10秒で止める
+const swReady = () => Promise.race([navigator.serviceWorker.ready, new Promise((_, no) => setTimeout(() => no(new Error('timeout')), 10_000))]);
+
+// 通知を受ける・やめる。通知の許可は、このボタンを押したときだけ聞く
+$('room-push').addEventListener('click', async () => {
+  if (!roomOn() || !pushKey) return;
+  play('tap');
+  const button = $('room-push');
+  button.disabled = true;
+  try {
+    if (pushOn) {
+      const r = await rc.pushOff();
+      if (!r.ok) {
+        roomSay(r.error);
+        return;
+      }
+      pushOn = false;
+      roomSay('知らせるのをやめました。');
+      return;
+    }
+    const permission = await Notification.requestPermission();
+    if (permission !== 'granted') {
+      roomSay('通知が許可されていません。ブラウザの設定で、このサイトの通知を許可してから、もう一度押してください。');
+      return;
+    }
+    const reg = await swReady();
+    let sub = await reg.pushManager.getSubscription();
+    // 前に別の鍵で購読していたら、作り直す（サーバーの鍵を入れ替えたとき）
+    const want = keyBytes(pushKey);
+    const had = sub?.options?.applicationServerKey;
+    if (sub && had && !new Uint8Array(had).every((b, i) => b === want[i])) {
+      await sub.unsubscribe();
+      sub = null;
+    }
+    sub ??= await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: want });
+    const r = await rc.pushOn(sub.endpoint);
+    if (!r.ok) {
+      roomSay(r.error);
+      return;
+    }
+    pushOn = true;
+    roomSay('番組ができたら、1日1回だけ知らせます。番組を頼んだ端末には、知らせません。');
+  } catch {
+    roomSay('通知を設定できませんでした。ホーム画面に追加したアプリから、もう一度お試しください。');
+  } finally {
+    button.disabled = false;
+    renderRoom();
+  }
 });
 
 $('room-rotate').addEventListener('click', async () => {

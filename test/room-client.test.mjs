@@ -1368,3 +1368,39 @@ test('取り消された端末: 同期が 403 なら removed。投稿は残し�
   assert.deepEqual(await client.join(INVITE), { ok: true });
   assert.equal(client.isRemoved(), false);
 });
+
+// ---- 通知 ----
+const PUSH_KEY = 'B' + 'a'.repeat(86);
+
+test('通知の状態: 決まった形の鍵だけを使う。鍵がないサーバーは null。403 なら取り消された印', async () => {
+  let reply = { status: 200, body: { key: PUSH_KEY, on: true } };
+  const server = fakeServer(({ path }) => (path.endsWith('/push') ? reply : okSync()));
+  const { client } = newClient(server);
+  assert.deepEqual(await client.pushStatus(), { ok: false });
+  await client.enter(CODE);
+  assert.deepEqual(await client.pushStatus(), { ok: true, key: PUSH_KEY, on: true });
+  reply = { status: 200, body: { key: null, on: false } };
+  assert.deepEqual(await client.pushStatus(), { ok: true, key: null, on: false });
+  reply = { status: 200, body: { key: 'short<script>', on: 'yes' } };
+  assert.deepEqual(await client.pushStatus(), { ok: true, key: null, on: false });
+  reply = { status: 403, body: { error: 'x' } };
+  assert.deepEqual(await client.pushStatus(), { ok: false });
+  assert.equal(client.isRemoved(), true);
+});
+
+test('通知を受ける・やめる: https の送り先だけを PUT で送る。DELETE でやめる', async () => {
+  const server = fakeServer(({ method, path }) => (path.endsWith('/push') && method !== 'GET' ? { status: 200, body: { ok: true } } : okSync()));
+  const { client } = newClient(server);
+  await client.enter(CODE);
+  const before = server.calls.length;
+  assert.equal((await client.pushOn('http://fcm.googleapis.com/x')).ok, false);
+  assert.equal((await client.pushOn(42)).ok, false);
+  assert.equal(server.calls.length, before);
+  assert.deepEqual(await client.pushOn('https://fcm.googleapis.com/fcm/send/abc'), { ok: true });
+  const put = server.calls.at(-1);
+  assert.equal(put.method, 'PUT');
+  assert.equal(put.path, `/api/room/${CODE}/push`);
+  assert.deepEqual(put.body, { endpoint: 'https://fcm.googleapis.com/fcm/send/abc' });
+  assert.deepEqual(await client.pushOff(), { ok: true });
+  assert.equal(server.calls.at(-1).method, 'DELETE');
+});
