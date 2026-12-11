@@ -16,8 +16,11 @@ Live app (no login): https://chanoma-ynihility.onrender.com — it runs on a fre
 
 A family connects through a **room**. Everyone opens the same room on their own phone or PC, posts there, and watches the same program at 7 p.m.
 
-- **Create or join.** Press "部屋に入る (join a room)", then "新しく部屋を作る (create a new room)", or type a room code yourself. The server makes the code: 22 random letters and digits (about 131 bits). It works like a key, so share it only with your family. One IP address can create 5 rooms a day.
-- **Invite link.** Once you are in a room, "家族に送る (send to family)" opens the phone's share sheet (or copies the link). The link looks like `https://<your-host>/#r=<room code>`. Send it to your family by chat. If someone opens a link for a different room, the app asks before switching, and keeps the old room's posts and shelf on that device.
+- **Create.** Press "部屋に入る (join a room)", then "新しく部屋を作る (create a new room)". The server makes the room code: 22 random letters and digits (about 131 bits). Only the device that created the room and devices that joined through an invite can read the room or post to it. One IP address can create 5 rooms a day.
+- **Invite link.** Once you are in a room, "家族に送る (send to family)" makes a new invite and opens the phone's share sheet (or copies the link). The link looks like `https://<your-host>/#i=<invite code>` (26 random letters and digits). It works for 24 hours, and several family members can use the same link in that time. Send it to your family by chat. If someone opens a link for a different room, the app asks before switching, and keeps the old room's posts and shelf on that device. Older `#r=<room code>` links no longer let a new device in.
+- **Devices in the room.** "参加している端末 (devices in the room)" lists the devices (up to 20), each shown by the name it last used in a post. The device that created the room can remove another device: that device can no longer read or post, and unused invites stop working too. It can also make a new room code: the old code and unused invites stop working at once, and the devices still in the room move to the new code at their next sync.
+- **Notification.** "番組ができたら知らせる (tell me when the program is ready)" turns on one notification a day, 「今夜の番組ができました」, sent when the room's program is made. The device that asked for the program gets none. The browser asks for permission only when you press that button. On an iPhone this works only after the app is added to the Home Screen. The server needs the notification keys (see below); without them the button does not appear.
+- **Add to the Home Screen.** The app can be installed from the browser (it is a PWA). The screen then opens without a network, but posts and programs still need one.
 - **Posts.** Posts go to the room (up to 30 a day per room). If the server cannot be reached, the post stays on the device and is sent the next time the app is opened. While the screen is visible, the app checks for new posts every 20 seconds. The screen shows only "n posts today". It never shows who has read or who has not.
 - **7 p.m.** Anyone can press "make it 7 p.m." and the server makes the program from the room's posts of that day. If the program already exists, everyone gets the same one, and Claude is not called twice. Posts that arrive after the program was made are listed below the TV as "words that arrived after the program".
 - **Shelf.** Every device keeps the programs it has watched in its own "shelf" (up to 60 programs, 2 MB). When a device enters a room, devices swap their shelves through the server, so a family member who joins later can watch past programs too. Programs that come back this way are marked "returned from a device", and are checked again on arrival.
@@ -77,6 +80,8 @@ The public form serves the app and the room API only. It does **not** serve the 
 | `CHANOMA_ROOMS_PER_HOUR` | optional, default 20. How many rooms the whole server may create in an hour, whatever the IP. Above that, creating a room returns 429 |
 | `CHANOMA_LOG_XFF` | optional, not set by default. When set to `1`, the server logs how many values `X-Forwarded-For` has, for the first 5 requests only (the IP values themselves are not logged). For checking the hop count |
 | `ANTHROPIC_API_KEY` | type it yourself into the host's environment-variable screen. Do not put it in the repository or give it to a tool |
+| `CHANOMA_DB` | optional. The path of a SQLite file, for example `/var/data/chanoma.db`. Rooms, posts, programs and devices are then kept when the server restarts. Needs Node.js 22.13 or later (`node:sqlite`) and a disk that the host keeps (on Render, a persistent disk, which the free tier does not have). Without it, rooms live in memory as before |
+| `CHANOMA_VAPID_PUBLIC`, `CHANOMA_VAPID_PRIVATE`, `CHANOMA_VAPID_SUBJECT` | optional, for notifications. Run `node vapid-keys.mjs` once in your own terminal and type the two keys into the host's environment-variable screen. `CHANOMA_VAPID_SUBJECT` is a contact address such as `mailto:you@example.com`. Never put the private key in the repository or give it to a tool. If one is missing or the two keys do not pair, the server starts without notifications and logs only the variable name |
 
 Behind a proxy, the server takes the client IP for its per-IP limits from `X-Forwarded-For`, counting `CHANOMA_TRUSTED_HOPS` values from the right (default 1; set it to the number of proxies in front of the server; on Render's free tier the header held 3 values for a request that sent none, on 2026-11-04, so this deployment sets 3, and which value is the real client was not directly checked). Values a client prepends to that header are ignored, but if the hop count is wrong the per-IP limits (5 rooms a day, 60 reads and 60 writes a minute) can be bypassed or shared, so treat them as a guide. The caps that protect the cost do not depend on the IP: the shared program limits (10 a minute, 100 a day, 3 at once, 3 tries per room per day) and the server-wide room-creation limit (`CHANOMA_ROOMS_PER_HOUR`, default 20 an hour).
 
@@ -104,13 +109,15 @@ your device  ->  the Chanoma server  ->  Anthropic API (Claude)
 
 | | Sent | Not sent |
 |---|---|---|
-| Device -> Chanoma server | post text, cards you chose, how each person is called in the family, the optional nickname, the animal, the optional wish date; a hash of this device's random key; the room code | your voice; the device key itself (except over plain `http`, see below) |
+| Device -> Chanoma server | post text, cards you chose, how each person is called in the family, the optional nickname, the animal, the optional wish date; a hash of this device's random key; the room code or invite code; if notifications are on, the push address the browser made | your voice; the device key itself (except over plain `http`, see below) |
 | Chanoma server -> Anthropic | the day's posts of the room, wrapped in `<posts>`, only when a program is made | the room code, the device key |
+| Chanoma server -> the browser's push service (Google, Mozilla, Microsoft or Apple) | only for devices that turned notifications on: a signal with no content, once a day, when the program is made | the posts, the program, the room code |
 
 - **Voice input** is optional and only a helper: you check the text before sending. The app shows: 「声は保存しません。音声認識はブラウザの機能で、提供元のサーバーに送られる場合があります。整えるために話の文章はClaudeに送ります。」 The speech recognition is the browser's own feature, and the browser's provider may receive the voice.
 - **Posts** are served by the server only for that day. From 4:00 JST the next morning they are no longer shown, and the server removes them from memory within the following hour. They stay on the device that wrote them.
 - **Programs** include a copy of that day's posts (text, cards, how each person is called, nickname, animal, wish date). A program stays on the server until the room has not been used for 3 days (each room keeps up to 30 programs; the oldest is dropped first), and can come back from a family member's device through the shelf. So the words in a program stay on the server as long as the room is in use. If every device has deleted a program and the server has forgotten it, it is gone.
 - **At Anthropic**: the server sends the posts to the Claude API with the model `claude-opus-5-5`. Anthropic's API documentation (retrieved 2026-11-04; <https://platform.claude.com/docs/en/manage-claude/api-and-data-retention>) states that conversation content (prompts and Claude's outputs) is not retained by default, with the exception of "Covered Models" (Claude Fable 5.1, Mythos 5.1, Fable 5 and Mythos 5), which require 30-day retention; `claude-opus-5-5` is not on that list. Anthropic's commercial data retention policy (dated 2026-07-01, retrieved 2026-11-04; <https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data>) states that API inputs and outputs are automatically deleted from its backend within 30 days, and that content flagged by its automated trust-and-safety systems as a Usage Policy violation may be retained for up to 2 years. This project does **not** use zero data retention (ZDR). The request also enables Anthropic's server-side fallback (`fallbacks: "default"`): only if Claude Opus 5.5 declines the request on safety grounds, the API retries it once on another Claude model that Anthropic recommends for that case. Which model that is, is not published by Anthropic, and we have not verified it; the server does not record which model answered.
+- **Push address**: the server keeps each device's push address in the room until that device turns notifications off, is removed, or the room is deleted. It is not shown to other devices and not logged.
 - **Purpose**: the posts are used only to make the program. They are not used for anything else, and there are no rankings, ads or public pages.
 - **Server location**: if you host on Render, the server runs outside Japan (Singapore), and the hosting company may keep access logs. The Chanoma server logs only the first 4 letters of a room code and never the posts.
 
@@ -118,11 +125,9 @@ Nothing here makes the service completely private. Please post only what your fa
 
 ## What is done, and what is not
 
-**Done and checked on the author's machine:** rooms and invite links, posts with cards and an optional line, stamps, the tea room, the level and the sending animation, the 7 p.m. program with Tele-kichi, the shelf, a built-in sample program that works without an API key, the server-side checks of Claude's reply, and the automated tests (`node --test`, 570 tests passing).
+**Done and checked on the author's machine:** rooms, invite links that expire, the device list with removal and new room codes, saving rooms to SQLite, posts with cards and an optional line, stamps, the tea room, the level and the sending animation, the 7 p.m. program with Tele-kichi, the shelf, a built-in sample program that works without an API key, the server-side checks of Claude's reply, and the automated tests (`node --test`, 609 tests passing).
 
 **Not built on purpose:** read receipts, nagging, rankings, public pages, and health or loneliness claims.
-
-**Not built (possible later):** a list of who is in the room. The tea room shows kinds of animals, not people.
 
 **Not checked yet:**
 - Node.js versions other than v24.
@@ -130,15 +135,18 @@ Nothing here makes the service completely private. Please post only what your fa
 - Which `X-Forwarded-For` value is the real client address on the host.
 - How a screen reader reads the stamps and the tea room (only the label texts were checked).
 - The layout on real phones (it was checked at emulated widths of 360 to 430 px).
+- Installing the app and opening it without a network in a real browser (the service worker was tested only with stand-ins).
+- Real notification delivery through Chrome, Firefox, Edge and Safari, and on an iPhone (tested only with a stand-in push service).
+- SQLite on the host's persistent disk, and what that disk costs.
 
 ## Known limits
 
 These are known and not fixed. They are listed so that you can decide whether Chanoma suits your family.
 
 - **Shared rate limits.** The limits for making programs (10 a minute, 100 a day, 3 at once) are shared by all rooms, to cap the cost. If someone uses them up, no room can make a program that day. Each room can try to make a program 3 times a day, and failed tries count.
-- **Anyone with the room code can post under any name.** The family's own way of calling each other is free text, so the app cannot tell who is who. Share the code only with your family.
+- **Anyone in the room can post under any name.** Only invited devices can post, but the family's own way of calling each other is free text, so the app cannot tell who is who. Send invites only to your family.
 - **The program is fixed when someone presses the button.** If someone presses "make it 7 p.m." in the morning, that day's program is made from the posts so far. The screen shows "today's program is already made". Later posts go below the TV.
-- **The invite link stays in history.** The link (which contains the room code) remains in chat history (such as LINE) and in the browser history.
+- **The invite link stays in history.** The link remains in chat history (such as LINE) and in the browser history. It stops working after 24 hours, but until then anyone who gets it can join. If a link went somewhere it should not, make a new room code (this stops every unused invite) and remove any device you do not know.
 - **Open it in the same browser.** Saved data (room, device key, shelf) belongs to one browser on one device. The in-app browser of a chat app and Safari or Chrome may keep separate saves, so the same person may look like a new device. Always open the link in the browser you normally use.
 - **A program can disappear.** If every device has deleted it and the server has forgotten the room, it is gone.
 - **Returned programs cannot be verified.** A program that comes back through the shelf is checked by the same rules, but it has no signature, so it cannot be told apart from one that a room member rebuilt. It is marked "returned from a device".
@@ -146,7 +154,8 @@ These are known and not fixed. They are listed so that you can decide whether Ch
 - **Children should use it with a parent or guardian.** The app does not ask for ages.
 - **Plain `http` (for example on a home Wi-Fi) is not protected.** The device key then travels in plain text. Use `https` for anything other than trying it out on your own network.
 - **A late reply can land in the wrong shelf.** Right after you switch rooms, a delayed reply from the previous room can be saved into the new room's shelf.
-- **The free host may sleep.** The server keeps rooms in memory. If the host stops it, the server forgets, and the devices bring the programs back later. The first visit after a quiet spell can take about 60 seconds while the host wakes up. If your room is gone, make a new one; programs you watched stay on that device's shelf.
+- **The free host may sleep.** The server keeps rooms in memory. If the host stops it, the server forgets, and the devices bring the programs back later. The first visit after a quiet spell can take about 60 seconds while the host wakes up. If your room is gone, make a new one; programs you watched stay on that device's shelf. With `CHANOMA_DB` on a disk the host keeps, rooms survive a restart.
+- **Notifications are not guaranteed.** They go through the browser's push service, which may delay or drop them. There is at most one a day per room, and it does not say which room it is about.
 - **Per-IP limits are a guide.** The client IP comes from `X-Forwarded-For`, so it depends on the proxy setup (see above). The cost caps do not depend on it.
 - **A program keeps the day's posts.** The posts' text is deleted from the server the next morning, but the program made from them keeps a copy for as long as the room is used (see "Where your data goes").
 - **Memory on a free host is not measured.** With 100 rooms × 30 programs the server was measured at about 285 MB on a development machine. The free tier of Render shows a memory limit of 512 MB, but its dashboard does not show the actual use on a free instance, so the use on the host is not verified.
@@ -203,8 +212,11 @@ No read receipts, no nagging, no rankings, nothing public, and no health or lone
 
 家族は「部屋」でつながります。みんなが、自分のスマホやパソコンで同じ部屋を開き、そこに投稿し、夜7時に同じ番組を見ます。
 
-- **作る・入る。** 「部屋に入る」を押し、「新しく部屋を作る」で作るか、部屋のコードを手で入力して入ります。コードはサーバーが作る、英数字22字の乱数（約131ビット）です。鍵の代わりなので、家族だけに伝えてください。1つの IP アドレスから作れる部屋は、1日5つまでです。
-- **招待リンク。** 部屋に入ると出てくる「家族に送る」を押すと、スマホの共有画面が開きます（なければ、リンクをコピーします）。リンクは `https://<置き場所>/#r=<部屋のコード>` の形です。LINE などで家族に送ってください。別の部屋のリンクを開いたときは、切り替える前に確かめます。いまの部屋の投稿と本棚は、その端末に残ります。
+- **作る。** 「部屋に入る」を押し、「新しく部屋を作る」で作ります。部屋のコードはサーバーが作る、英数字22字の乱数（約131ビット）です。部屋を読んだり投稿したりできるのは、部屋を作った端末と、招待で入った端末だけです。1つの IP アドレスから作れる部屋は、1日5つまでです。
+- **招待リンク。** 部屋に入ると出てくる「家族に送る」を押すと、新しい招待を作って、スマホの共有画面が開きます（なければ、リンクをコピーします）。リンクは `https://<置き場所>/#i=<招待のコード>`（英数字26字の乱数）の形です。使えるのは24時間で、そのあいだなら、家族の何人でも同じリンクで入れます。LINE などで家族に送ってください。別の部屋のリンクを開いたときは、切り替える前に確かめます。いまの部屋の投稿と本棚は、その端末に残ります。前の形の `#r=<部屋のコード>` のリンクでは、新しい端末は入れません。
+- **参加している端末。** 「参加している端末」で、部屋の端末（20台まで）を、それぞれが最後に投稿したときのよびかたで見られます。部屋を作った端末は、ほかの端末を取り消せます。取り消した端末は、もう読むことも投稿することもできず、まだ使われていない招待も使えなくなります。部屋のコードを作り直すこともできます。古いコードとまだ使われていない招待はすぐに使えなくなり、部屋に残っている端末は、次の同期で新しいコードに移ります。
+- **通知。** 「番組ができたら知らせる」を押すと、部屋の番組ができたときに「今夜の番組ができました」という通知が1日1回届きます。番組を頼んだ端末には送りません。通知の許可は、このボタンを押したときだけ聞きます。iPhone では、ホーム画面に追加したあとだけ使えます。サーバーに通知の鍵が要ります（下の表）。鍵がないときは、ボタンは出ません。
+- **ホーム画面に追加。** ブラウザからアプリとして追加できます（PWA）。電波がなくても画面は開きますが、投稿と番組には通信が要ります。
 - **投稿。** 投稿は部屋に送られます（1部屋1日30件まで）。サーバーに届かないときは、端末に残しておき、次に開いたときに送ります。画面が見えているあいだは、20秒ごとに新しい投稿を取りに行きます。画面に出るのは「きょうの投稿 n 件」だけです。だれが読んだか、だれがまだかは出しません。
 - **夜7時。** だれかが「夜7時にする」を押すと、サーバーが、その日の部屋の投稿から番組を作ります。番組がすでにあれば、全員が同じ番組を受け取り、Claude は二重に呼ばれません。番組を作ったあとに届いた投稿は、テレビの下に「番組のあとに届いた一言」として並びます。
 - **本棚。** 各端末は、見た番組を自分の「本棚」に残します（60本、2MBまで）。部屋に入ると、端末どうしがサーバーを通して本棚を持ち寄るので、あとから入った家族も、過去の番組を見られます。持ち寄りで戻った番組には「端末から戻した番組です」と出し、受け取るときにもう一度検査します。
@@ -264,6 +276,8 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 | `CHANOMA_ROOMS_PER_HOUR` | 任意。既定 20。サーバー全体で、1時間に作れる部屋の数です。IP に頼りません。超えると、部屋を作る要求は 429 を返します |
 | `CHANOMA_LOG_XFF` | 任意。ふだんは設定しません。`1` にすると、最初の5リクエストだけ、`X-Forwarded-For` の値の数を記録します（IP の値は記録しません）。段数の確認用です |
 | `ANTHROPIC_API_KEY` | 置き場所の環境変数の画面に、自分で入力します。リポジトリに入れたり、道具に渡したりしないでください |
+| `CHANOMA_DB` | 任意。SQLite のファイルの場所。例: `/var/data/chanoma.db`。サーバーを起動し直しても、部屋・投稿・番組・端末が残ります。Node.js 22.13 以降（`node:sqlite`）と、置き場所が消さないディスク（Render では有料の Persistent Disk。無料枠にはありません）が要ります。設定しなければ、これまでどおりメモリに置きます |
+| `CHANOMA_VAPID_PUBLIC`・`CHANOMA_VAPID_PRIVATE`・`CHANOMA_VAPID_SUBJECT` | 任意。通知に使います。自分のターミナルで `node vapid-keys.mjs` を1回実行し、出た2つの鍵を、置き場所の環境変数の画面に自分で入力します。`CHANOMA_VAPID_SUBJECT` は連絡先です（例: `mailto:you@example.com`）。秘密鍵は、リポジトリに入れたり、道具に渡したりしないでください。どれかが足りないときや、2つの鍵が組になっていないときは、通知なしで起動し、記録には変数の名前だけを出します |
 
 プロキシの後ろでは、IP ごとの上限に使うクライアントの IP を、`X-Forwarded-For` の右から `CHANOMA_TRUSTED_HOPS` 番目（既定 1。サーバーの前にある中継の数を入れます。Render の無料枠では、2026年11月4日に、ヘッダーを付けずに送った通信で、ヘッダーに3つの値が入っていました。そのため、この置き場所では 3 にしています。3つのうちどれが本当のお客さんの IP かは、直接は確かめていません）から取ります。送る側がこのヘッダーの先頭に足した値は無視しますが、段数の設定が違うと IP ごとの上限（1日5部屋、1分60回の読み書き）は回避や共有が起こりうるので、目安と考えてください。費用を守る上限は IP に頼りません。全体の番組の枠（1分10回、1日100回、同時3つ、部屋ごと1日3回）と、サーバー全体の部屋作成の上限（`CHANOMA_ROOMS_PER_HOUR`、既定1時間20室）です。
 
@@ -291,13 +305,15 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 
 | | 送るもの | 送らないもの |
 |---|---|---|
-| 端末 -> ちゃのまのサーバー | 投稿の文、選んだ札、家族でのよびかた、任意のニックネーム、動物、任意の会いたい日。この端末の乱数の鍵のハッシュ。部屋のコード | 声。端末の鍵そのもの（ただし、下の `http` の場合を除く） |
+| 端末 -> ちゃのまのサーバー | 投稿の文、選んだ札、家族でのよびかた、任意のニックネーム、動物、任意の会いたい日。この端末の乱数の鍵のハッシュ。部屋のコードか招待のコード。通知を使うときは、ブラウザが作った通知の送り先 | 声。端末の鍵そのもの（ただし、下の `http` の場合を除く） |
 | ちゃのまのサーバー -> Anthropic | 番組を作るときだけ、その日の部屋の投稿（`<posts>` で囲む） | 部屋のコード、端末の鍵 |
+| ちゃのまのサーバー -> ブラウザの通知の窓口（Google・Mozilla・Microsoft・Apple） | 通知を使う端末にだけ、番組ができたときに1日1回、中身のない合図 | 投稿、番組、部屋のコード |
 
 - **音声入力**は、任意の補助です。送る前に、必ず文字で確かめます。アプリには「声は保存しません。音声認識はブラウザの機能で、提供元のサーバーに送られる場合があります。整えるために話の文章はClaudeに送ります。」と出します。音声認識はブラウザ自身の機能で、声はブラウザの提供元が受け取ることがあります。
 - **投稿**は、サーバーがその日のあいだだけ返します。翌朝4:00（日本時間）からは画面に出なくなり、サーバーのメモリからは、そのあと1時間以内に消します。書いた端末には残ります。
 - **番組**には、その日の投稿の写し（文、札、よびかた、ニックネーム、動物、会いたい日）が入ります。番組は、部屋が3日使われないまでサーバーに残り（1部屋30本まで。古いものから消えます）、家族の端末から本棚を通して戻ることもあります。つまり、番組になった投稿の文は、部屋が使われているあいだサーバーに残ります。すべての端末から消え、サーバーも忘れたら、その番組はなくなります。
 - **Anthropic では**：サーバーは投稿を、モデル `claude-opus-5-5` を指定して Claude API に送ります。Anthropic の API の説明（2026年11月4日に取得。<https://platform.claude.com/docs/en/manage-claude/api-and-data-retention>）では、会話の内容（入力と Claude の出力）は既定では保存されない、ただし「Covered Models」（Claude Fable 5.1、Mythos 5.1、Fable 5、Mythos 5）は30日の保持が必要、とされています。`claude-opus-5-5` はこの一覧にありません。Anthropic の商用データ保持の方針（2026年7月1日の日付。2026年11月4日に取得。<https://privacy.claude.com/en/articles/7996866-how-long-do-you-store-my-organization-s-data>）では、API の入力と出力は受け取りから30日以内に自動で削除される、ただし自動の安全の仕組みが利用規約違反と判定したものは最長2年保持されることがある、とされています。このプロジェクトは、ゼロデータ保持（ZDR）では**ありません**。また、Anthropic のサーバー側フォールバック（`fallbacks: "default"`）を有効にしています。Claude Opus 5.5 が安全上の理由で断ったときだけ、Anthropic が推奨する別の Claude モデルで1回やり直されます。どのモデルかは Anthropic が公開しておらず、確かめていません。答えたモデルの名前は、サーバーの記録に残していません。
+- **通知の送り先**：サーバーは、各端末の通知の送り先を、その端末が通知をやめるか、取り消されるか、部屋が消えるまで、部屋に置きます。ほかの端末には見せず、記録にも出しません。
 - **利用の目的**：投稿は、番組を作ることだけに使います。ほかの目的には使いません。ランキング、広告、公開のページはありません。
 - **サーバーの場所**：Render に置くと、サーバーは日本の外（シンガポール）にあり、運営側にアクセスの記録が残ることがあります。ちゃのまのサーバーは、記録に部屋のコードの先頭4字だけを出し、投稿の文は出しません。
 
@@ -305,11 +321,9 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 
 ## できていること、まだのこと
 
-**できていて、作者のパソコンで確かめたもの:** 部屋と招待リンク、札と任意のひとこと付きの投稿、スタンプ、茶の間、レベルと送っている間の見せ方、司会テレ吉の夜7時の番組、本棚、API キーなしで動く内蔵の見本の番組、Claude の返事のサーバーでの検査、自動テスト（`node --test`、570 件が通っています）。
+**できていて、作者のパソコンで確かめたもの:** 部屋、期限つきの招待リンク、参加している端末の一覧と取り消し、部屋のコードの作り直し、SQLite への保存、札と任意のひとこと付きの投稿、スタンプ、茶の間、レベルと送っている間の見せ方、司会テレ吉の夜7時の番組、本棚、API キーなしで動く内蔵の見本の番組、Claude の返事のサーバーでの検査、自動テスト（`node --test`、609 件が通っています）。
 
 **あえて作っていないもの:** 既読の表示、催促、ランキング、公開のページ、健康効果や孤独の解消をうたう表現。
-
-**作っていないもの（あとで作れるかもしれない）:** 部屋にいる人の一覧。茶の間に出るのは動物の種類で、人ではありません。
 
 **まだ確かめていないもの:**
 - Node.js の v24 以外の版。
@@ -317,15 +331,18 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 - 置き場所で、`X-Forwarded-For` のどの値が本当の送り元の IP か。
 - スクリーンリーダーが、スタンプと茶の間をどう読み上げるか（札の文だけ確かめました）。
 - 実機のスマホでの見え方（幅 360〜430px の疑似的な画面で確かめました）。
+- 本物のブラウザで、アプリとして追加できるか、電波なしで開けるか（Service Worker は、代わりの部品でだけ確かめました）。
+- Chrome・Firefox・Edge・Safari と iPhone で、本当に通知が届くか（代わりの通知の窓口でだけ確かめました）。
+- 置き場所の Persistent Disk での SQLite の動きと、そのディスクの費用。
 
 ## 既知の制限
 
 分かっていて、まだ直していないことです。ちゃのまが家族に合うかを決める助けにしてください。
 
 - **回数の枠は全部屋で共有。** 番組を作る回数の上限（1分10回、1日100回、同時3つ）は、費用を抑えるため、全部屋で共有しています。だれかが使い切ると、その日はどの部屋も番組を作れません。また、1つの部屋が番組を作ろうとできるのは1日3回までで、失敗した回も数えます。
-- **部屋のコードを知る人は、どの名前でも投稿できます。** 家族のよびかたは自由な文字なので、アプリでは、だれが書いたかを見分けられません。コードは家族だけに伝えてください。
+- **部屋の人は、どの名前でも投稿できます。** 投稿できるのは招待で入った端末だけですが、家族のよびかたは自由な文字なので、アプリでは、だれが書いたかを見分けられません。招待は家族だけに送ってください。
 - **ボタンを押した時点で、番組が決まります。** 朝に「夜7時にする」を押すと、その時点までの投稿でその日の番組ができます。画面には「きょうの番組はもうできています」と出ます。あとの投稿は、テレビの下に並びます。
-- **招待リンクは履歴に残ります。** リンク（部屋のコードを含む）は、LINE などのトーク履歴と、ブラウザの履歴に残ります。
+- **招待リンクは履歴に残ります。** リンクは、LINE などのトーク履歴と、ブラウザの履歴に残ります。24時間で使えなくなりますが、それまでは、リンクを手にした人はだれでも入れます。送るべきでない所へ届いたときは、部屋のコードを作り直し（まだ使われていない招待がすべて止まります）、知らない端末を取り消してください。
 - **同じブラウザで開いてください。** 部屋・端末の鍵・本棚は、1つの端末の1つのブラウザに保存されます。アプリの中のブラウザ（LINE など）と Safari・Chrome では、保存が別になることがあり、同じ人が新しい端末に見えることがあります。いつも使うブラウザでリンクを開いてください。
 - **番組が消えることがあります。** すべての端末から消え、サーバーも部屋を忘れたら、その番組はなくなります。
 - **戻った番組は、本物かどうか確かめられません。** 本棚から戻った番組も同じ検査を通しますが、署名がないので、部屋の人が作り直したものと見分けられません。「端末から戻した」の印をつけています。
@@ -333,7 +350,8 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 - **子どもは、保護者と一緒に使ってください。** 年齢は聞きません。
 - **`http`（家の Wi-Fi など）では守られません。** 端末の鍵が、そのまま（平文で）流れます。自分のネットワークで試すとき以外は、`https` を使ってください。
 - **部屋を切り替えた直後の遅れた返事が、新しい部屋の本棚に入ることがあります。**
-- **無料の置き場所は、止まることがあります。** サーバーは部屋をメモリに置いています。置き場所がサーバーを止めると、サーバーは忘れ、番組はあとで端末から戻ります。しばらく使われなかったあとは、最初に開いたときに、起きるまで約60秒かかることがあります。部屋が消えていたら、作り直してください。見た番組は、その端末の本棚に残ります。
+- **無料の置き場所は、止まることがあります。** サーバーは部屋をメモリに置いています。置き場所がサーバーを止めると、サーバーは忘れ、番組はあとで端末から戻ります。しばらく使われなかったあとは、最初に開いたときに、起きるまで約60秒かかることがあります。部屋が消えていたら、作り直してください。見た番組は、その端末の本棚に残ります。`CHANOMA_DB` を、置き場所が消さないディスクに置けば、起動し直しても部屋は残ります。
+- **通知は、必ず届くとは限りません。** ブラウザの通知の窓口を通るので、遅れたり届かなかったりすることがあります。1部屋1日1回までで、どの部屋の知らせかは出しません。
 - **IP ごとの上限は目安です。** クライアントの IP は `X-Forwarded-For` から取るので、中継の設定に依存します（上の説明）。費用の上限は IP に頼りません。
 - **番組には、その日の投稿の写しが残ります。** 投稿の文は翌朝サーバーから消えますが、それから作った番組は、部屋が使われるあいだ写しを持ちます（「データの行き先」を参照）。
 - **無料の置き場所のメモリは測っていません。** 100部屋×30本で、開発に使うパソコンでは約285MBと測定しました。Render の無料枠のメモリの上限は 512MB と表示されますが、無料の枠では実際の使用量が管理画面に出ないため、置き場所での使用量は未確認です。
