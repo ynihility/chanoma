@@ -115,7 +115,6 @@ function newsFor(sent) {
     closing: 'また明日の夜7時にお会いしましょう。',
   };
 }
-const FAKE_PORT = await freePort();
 const fakeClaude = http.createServer((req, res) => {
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
@@ -126,15 +125,20 @@ const fakeClaude = http.createServer((req, res) => {
     res.end(JSON.stringify({ stop_reason: 'end_turn', content: [{ type: 'text', text: JSON.stringify(newsFor(sent)) }], usage: { output_tokens: 10 } }));
   });
 });
-await new Promise((r) => fakeClaude.listen(FAKE_PORT, '127.0.0.1', r));
+// 偽のサーバーは、空いている番号を OS に選ばせて、そのまま待ち受ける（番号を調べてから待ち受けると、
+// そのあいだにほかのテストのファイルに取られて、待ち受けに失敗することがあるため）
+await new Promise((r) => fakeClaude.listen(0, '127.0.0.1', r));
+const FAKE_PORT = fakeClaude.address().port;
 test.after(() => fakeClaude.close());
 
 // 偽の通知の送り先。/p/<名前> に届いたものを記録する。答えの状態コードと遅れは、名前ごとに決められる
-const PUSH_PORT = await freePort();
-const PUSH_ORIGIN = `http://127.0.0.1:${PUSH_PORT}`;
 const pushed = [];
 const pushReply = new Map(); // 名前 → { status, delayMs }
+let replied = 0; // 答え終わった数（遅い答えを待ってから、サーバーを止めるため）
 const fakePush = http.createServer((req, res) => {
+  // サーバーが先に止まって接続が切れても、このテストの処理を落とさない
+  req.on('error', () => {});
+  res.on('error', () => {});
   const chunks = [];
   req.on('data', (c) => chunks.push(c));
   req.on('end', async () => {
@@ -142,11 +146,15 @@ const fakePush = http.createServer((req, res) => {
     pushed.push({ name, method: req.method, headers: req.headers, body: Buffer.concat(chunks) });
     const { status = 201, delayMs = 0 } = pushReply.get(name) ?? {};
     if (delayMs) await wait(delayMs);
-    res.writeHead(status);
-    res.end();
+    if (!res.destroyed) {
+      res.writeHead(status);
+      res.end();
+    }
+    replied++;
   });
 });
-await new Promise((r) => fakePush.listen(PUSH_PORT, '127.0.0.1', r));
+await new Promise((r) => fakePush.listen(0, '127.0.0.1', r));
+const PUSH_ORIGIN = `http://127.0.0.1:${fakePush.address().port}`;
 test.after(() => fakePush.close());
 
 const KEYS = generateVapidKeys();
@@ -252,7 +260,8 @@ test('送り先が遅くても、番組の返事は待たせない。410 の送�
   try {
     pushed.length = 0;
     const [owner, slow, gone, removed] = [newDevice(), newDevice(), newDevice(), newDevice()];
-    pushReply.set('slow2', { delayMs: 2500 });
+    replied = 0;
+    pushReply.set('slow2', { delayMs: 4000 });
     pushReply.set('gone2', { status: 410 });
     const code = await roomWith(app, owner, [slow, gone, removed]);
     for (const [d, name] of [[slow, 'slow2'], [gone, 'gone2'], [removed, 'removed2']]) await app.call('PUT', `/api/room/${code}/push`, { endpoint: pushTo(name) }, d);
@@ -263,12 +272,16 @@ test('送り先が遅くても、番組の返事は待たせない。410 の送�
     const r = await app.call('POST', `/api/room/${code}/news`, {}, owner);
     const took = Date.now() - started;
     assert.equal(r.status, 200);
-    assert.ok(took < 1500, `${took}ms`);
+    // 送り先の答え（4秒）を待っていれば、4秒を超える。ほかのテストと同時に動いて遅くなっても通るよう、3秒を境にする
+    assert.ok(took < 3000, `${took}ms`);
     await waitPushed(2);
     await wait(300);
     assert.deepEqual(pushed.map((p) => p.name).sort(), ['gone2', 'slow2']);
     assert.equal((await app.call('GET', `/api/room/${code}/push`, undefined, gone)).json.on, false);
     assert.equal((await app.call('GET', `/api/room/${code}/push`, undefined, slow)).json.on, true);
+    // 遅い答えが終わるまで待ってから止める
+    const until = Date.now() + 6000;
+    while (replied < 2 && Date.now() < until) await wait(50);
   } finally {
     await app.stop();
   }
