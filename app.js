@@ -557,6 +557,26 @@ function hopAnimal(animal) {
   setTimeout(() => hop.remove(), 1500);
 }
 
+// 送っている間、ボタンの横で電話が鳴る飾り。よびかたの1・2番目（祖父母）は黒電話、ほかはガラケー。
+// 返す関数を呼ぶと、電話がすっと消える（届いたときも、失敗したときも）。送る処理は待たせない
+const PHONE_OFF_MS = 300;
+function ringPhone() {
+  const row = $('send-row');
+  row.querySelector('.phone')?.remove();
+  const index = roles().indexOf(role);
+  const phone = el('span', undefined, 'phone');
+  phone.setAttribute('aria-hidden', 'true');
+  phone.append(spriteCanvas(index === 0 || index === 1 ? '黒電話' : 'ガラケー', 4, undefined, { shadow: true }));
+  row.append(phone);
+  let off = false;
+  return () => {
+    if (off) return;
+    off = true;
+    phone.classList.add('phone-off');
+    setTimeout(() => phone.remove(), PHONE_OFF_MS);
+  };
+}
+
 // ボタンや入力欄に、短い動きを付ける飾り（CSS の pop / pon / pop-sparkle / shake）。
 // kind: 'pop'（つぶれてはねる）、'pon'（選ばれた札。はねながら、ぽんと大きくなる）、
 //       'sparkle'（はねながら、星を6つ散らす）、'shake'（左右にゆれる）
@@ -641,6 +661,7 @@ function beginSending(button, animal) {
   busy = true;
   setSendLocked(true);
   hopAnimal(animal);
+  const hangUp = ringPhone();
   // スタンプの札は、絵を残して、名前の文字だけを入れ替える
   const label = button.querySelector('.stamp-name') ?? button;
   const original = label.textContent;
@@ -671,6 +692,7 @@ function beginSending(button, animal) {
     delivered() {
       ui.closed = true;
       clearInterval(dotTimer);
+      hangUp();
       label.textContent = 'とどきました';
       setTimeout(() => {
         label.textContent = original;
@@ -682,6 +704,7 @@ function beginSending(button, animal) {
       if (ui.closed) return;
       ui.closed = true;
       clearInterval(dotTimer);
+      hangUp();
       label.textContent = original;
       busy = false;
       setSendLocked(false);

@@ -373,6 +373,49 @@ export const SPRITES = {
       '................',
     ],
   },
+  // ---- 送っている間の飾り（電話）----
+  // 黒電話: 上に受話器、下にダイヤル（紙色の輪と、指を入れる穴）
+  '黒電話': {
+    w: 16, h: 16, rows: [
+      '................',
+      '..kkkkkkkkkkkk..',
+      '.kdWddddddddddk.',
+      'kddkkkkkkkkkkddk',
+      'kkk..........kkk',
+      '....kkkkkkkk....',
+      '...kddddddddk...',
+      '..kddkkkkkkddk..',
+      '.kddkppppppkddk.',
+      '.kdkpkppppkpkdk.',
+      '.kdkppkkkkppkdk.',
+      '.kdkpkkddkkpkdk.',
+      '.kdkppkkkkppkdk.',
+      '.kdkpkppppkpkdk.',
+      '.kddkppppppkddk.',
+      '.kkkkkkkkkkkkkk.',
+    ],
+  },
+  // ガラケー: 開いた折りたたみの携帯。上に画面、下にボタン
+  'ガラケー': {
+    w: 16, h: 16, rows: [
+      '...kkkkkkkkkk...',
+      '...kaaaaaaaak...',
+      '...kakkkkkkak...',
+      '...kakLLLLkak...',
+      '...kakLWLLkak...',
+      '...kakLLLLkak...',
+      '...kakkkkkkak...',
+      '...kaaaaaaaak...',
+      '...kkkkkkkkkk...',
+      '...kaaaaaaaak...',
+      '...kapapapaak...',
+      '...kaaaaaaaak...',
+      '...kapapapaak...',
+      '...kaaaaaaaak...',
+      '...kapapapaak...',
+      '...kkkkkkkkkk...',
+    ],
+  },
 };
 
 // ---- 家族の茶の間の、動物の胴（8×6）----
