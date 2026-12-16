@@ -63,7 +63,7 @@ const $ = (id) => document.getElementById(id);
   for (const n of behind) n.inert = true;
   $('title-start').focus();
   $('title-start').addEventListener('click', () => {
-    play('tap');
+    play('open');
     for (const n of behind) n.inert = false;
     screen.hidden = true;
   }, { once: true });

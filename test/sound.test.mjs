@@ -2,7 +2,7 @@
 // 音の聞こえ方は確かめられない（耳で確かめる）。ここで見るのは、高さ・数・間隔の決まりと、音が出せない環境で何も起きないこと。
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pitchForChar, planVoice, hostBlips, stopBlips, setMuted, SOUND_KEY, loadMuted } from '../sound.js';
+import { pitchForChar, planVoice, hostBlips, stopBlips, setMuted, play, SOUND_KEY, loadMuted } from '../sound.js';
 
 test('同じ文字は同じ高さで、300〜700Hz の範囲に入る', () => {
   for (const ch of 'あいうえおかきくけこ漢字ABC1ー') {
@@ -77,6 +77,7 @@ test('音が出せない環境（node）では、鳴らす・止める・ミュ�
   assert.doesNotThrow(() => setMuted(true));
   assert.doesNotThrow(() => hostBlips('こんばんは'));
   assert.doesNotThrow(() => setMuted(false));
+  assert.doesNotThrow(() => play('open'));
 });
 
 test('消音の保存: "off" のときだけ消音にし、未保存や壊れた値では音を出す', () => {

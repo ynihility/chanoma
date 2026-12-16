@@ -63,6 +63,13 @@ function hiss(c, { start = 0, dur = 0.4, from = 5000, to = 300, gain = 1 }) {
 const SOUNDS = {
   // ボタンを押したとき
   tap: (c) => tone(c, { freq: 660, dur: 0.06, type: 'square', gain: 0.4 }),
+  // タイトル画面の「はじめる」（デモ動画で札がそろったときの和音に寄せた、ド・ミ・高いド）。
+  // 毎日鳴るので、全体で0.6秒以内にし、重なったときも next より大きくならないよう各音を小さめにする
+  open: (c) => {
+    tone(c, { freq: 523.25, dur: 0.45, type: 'triangle', gain: 0.45 });
+    tone(c, { freq: 659.25, start: 0.06, dur: 0.42, type: 'triangle', gain: 0.35 });
+    tone(c, { freq: 1046.5, start: 0.12, dur: 0.36, type: 'triangle', gain: 0.15 });
+  },
   // 投稿をおくったとき（ふたつの音が上がる）
   send: (c) => {
     tone(c, { freq: 523, dur: 0.14, gain: 0.9 });
