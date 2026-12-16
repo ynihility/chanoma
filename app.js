@@ -5,7 +5,7 @@ import {
   DEFAULT_ROLES, cleanPosts, cleanPost, cleanDate, cleanRoles, checkNews, checkPostWords, reasonFact, loadState, serializeState,
 } from './safe.js';
 import { createRoomClient, parseInvite, parseJoin, hasInvite, SYNC_MS } from './room.js';
-import { play, setMuted, hostBlips, stopBlips } from './sound.js';
+import { play, setMuted, hostBlips, stopBlips, SOUND_KEY, loadMuted } from './sound.js';
 import { voiceSupported, listen } from './voice.js';
 import { spriteCanvas } from './pixel.js';
 import { LEVEL_KEY, xpOf, loadLevel, addXp, serializeLevel, whenAtTop } from './level.js';
@@ -41,6 +41,19 @@ const CORNER_TITLES = { 'ひとこと': ['きょうの一言'], 'むかし': ['�
 const FIXED_WORDS = ['ひとこと', 'むかし話', 'コーナー', 'つぎに会う日', '会いたい日', '夜7時', 'かぞくニュース', 'テレ吉', 'もう一度', '見本の番組'];
 
 const $ = (id) => document.getElementById(id);
+
+// 前に「音を消す」にした端末では、タイトル画面の音も含めて、はじめから鳴らさない。
+// 保存が読めない環境（プライベートブラウズの一部など）では、音を出す状態のまま始める
+{
+  let raw = null;
+  try {
+    raw = localStorage.getItem(SOUND_KEY);
+  } catch {}
+  if (loadMuted(raw)) {
+    setMuted(true);
+    $('sound').textContent = '音を出す';
+  }
+}
 
 // 起動のタイトル画面。「はじめる」を押すまで、うしろの画面は押せない・読み上げないようにする。
 // このあとの処理で何かが失敗しても閉じられるよう、ファイルの先のほうで受け口を付ける
@@ -2297,6 +2310,10 @@ $('sound').addEventListener('click', () => {
   const off = $('sound').textContent === '音を消す';
   $('sound').textContent = off ? '音を出す' : '音を消す';
   setMuted(off);
+  // 次に開いたときも同じにする。保存できない環境では、この場だけ切り替える
+  try {
+    localStorage.setItem(SOUND_KEY, off ? 'off' : 'on');
+  } catch {}
   if (!off) play('tap');
 });
 $('back').addEventListener('click', () => {

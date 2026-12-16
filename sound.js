@@ -3,6 +3,11 @@
 
 let ctx = null;
 let muted = false;
+
+// 「音を消す」の設定を、開き直しても覚えておくための保存の名前（この端末の中だけ。サーバーには送らない）
+export const SOUND_KEY = 'chanoma.v1.sound';
+// 保存の文字列を読む。'off' のときだけ消音にし、それ以外（未保存・壊れた値）は音を出す
+export const loadMuted = (raw) => raw === 'off';
 // 音量。大きすぎると驚かせるので小さめにしている
 const VOLUME = 0.12;
 
