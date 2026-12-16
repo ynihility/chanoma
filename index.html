@@ -1218,6 +1218,139 @@
     #late { margin-top: var(--gap-5); }
     #late h2 { padding-bottom: var(--gap-1); border-bottom: 5px double var(--ink); }
 
+    /* ===== 起動のタイトル画面（デモ動画の冒頭と同じ題字と札）。「はじめる」を押すと消える =====
+       動きはすべて animation で付け、止まった最後の形は普段のスタイルに書く（動きを減らす設定では、最後の形だけが出る） */
+    .title-screen {
+      --ts-navy: #23345A;
+      position: fixed;
+      inset: 0;
+      z-index: 1000;
+      display: grid;
+      place-content: center;
+      justify-items: center;
+      gap: clamp(20px, 5vh, 40px);
+      padding: var(--gap-6) var(--gap-4);
+      overflow: auto;
+      background:
+        /* 右上の輪（紺・紙・山吹・紙・朱） */
+        radial-gradient(circle at 100% 0, var(--ts-navy) 0 64px, var(--paper) 64px 86px, var(--yamabuki) 86px 112px, var(--paper) 112px 134px, var(--shu) 134px 160px, transparent 160px),
+        /* 左下の輪 */
+        radial-gradient(circle at 0 100%, var(--paper) 0 34px, var(--shu) 34px 50px, var(--paper) 50px 62px, var(--yamabuki) 62px 78px, var(--paper) 78px 90px, var(--ts-navy) 90px 104px, transparent 104px),
+        /* 左上の3本の斜めの線 */
+        linear-gradient(135deg, var(--ts-navy) 0 18px, transparent 18px 26px, var(--shu) 26px 40px, transparent 40px 48px, var(--yamabuki) 48px 62px, transparent 62px),
+        #F1E2BE;
+      background-repeat: no-repeat;
+    }
+    /* 網点（右上ほど濃い） */
+    .title-screen::before {
+      content: "";
+      position: absolute;
+      inset: 0;
+      z-index: -1;
+      background: radial-gradient(circle, rgba(200, 64, 42, 0.45) 2px, transparent 2.6px) 0 0 / 12px 12px;
+      -webkit-mask-image: linear-gradient(215deg, #000 0%, rgba(0, 0, 0, 0.15) 55%, rgba(0, 0, 0, 0.35) 100%);
+      mask-image: linear-gradient(215deg, #000 0%, rgba(0, 0, 0, 0.15) 55%, rgba(0, 0, 0, 0.35) 100%);
+    }
+    /* 細い枠 */
+    .title-screen::after {
+      content: "";
+      position: fixed;
+      inset: 12px;
+      border: 2px solid var(--ink);
+      pointer-events: none;
+    }
+    .ts-logo {
+      margin: 0;
+      display: flex;
+      gap: 0.02em;
+      font-family: "Reggae One", var(--font-head);
+      font-size: min(20vw, 168px);
+      line-height: 1.1;
+      color: var(--shu);
+      -webkit-text-stroke: 0.075em var(--ink);
+      paint-order: stroke fill;
+      text-shadow: 0.07em 0.08em 0 var(--ink);
+    }
+    /* 1文字ずつ、少し傾けて手で組んだように置く。落ちてきて着地し、ぽよんと弾む */
+    .ts-logo span {
+      display: inline-block;
+      transform: translateY(var(--y)) rotate(var(--r));
+      animation: ts-drop 0.72s var(--d) both;
+    }
+    .ts-logo span:nth-child(1) { --y: 0em;     --r: -3deg; --d: 0.3s; }
+    .ts-logo span:nth-child(2) { --y: 0.04em;  --r: 4deg;  --d: 0.46s; }
+    .ts-logo span:nth-child(3) { --y: -0.03em; --r: -2deg; --d: 0.62s; }
+    .ts-logo span:nth-child(4) { --y: 0.035em; --r: 3deg;  --d: 0.78s; }
+    @keyframes ts-drop {
+      0% { transform: translateY(-110vh) rotate(calc(var(--r) * 5)); animation-timing-function: cubic-bezier(0.55, 0, 1, 0.45); }
+      55% { transform: translateY(var(--y)) rotate(var(--r)) scale(1, 1); animation-timing-function: ease-out; }
+      68% { transform: translateY(var(--y)) rotate(var(--r)) scale(1.14, 0.8); }
+      84% { transform: translateY(var(--y)) rotate(var(--r)) scale(0.96, 1.07); }
+      100% { transform: translateY(var(--y)) rotate(var(--r)); }
+    }
+    /* 「夜7時の」の札と、「かぞくニュース」の7枚の札 */
+    .ts-sub {
+      margin: 0;
+      display: flex;
+      flex-wrap: wrap;
+      justify-content: center;
+      align-items: center;
+      gap: 0.35em;
+      font-family: "Reggae One", var(--font-head);
+      font-size: min(5.4vw, 34px);
+      line-height: 1;
+    }
+    .ts-banner {
+      padding: 0.35em 0.5em;
+      color: var(--paper);
+      background: var(--shu-text);
+      border: 3px solid var(--ink);
+      border-radius: 10px;
+      box-shadow: 4px 5px 0 var(--ink);
+      animation: ts-slide 0.5s 1.25s cubic-bezier(0.2, 0.8, 0.3, 1) both;
+    }
+    .ts-tiles { display: flex; gap: 0.18em; }
+    .ts-tiles span {
+      display: grid;
+      place-items: center;
+      width: 1.45em;
+      height: 1.75em;
+      color: var(--paper);
+      background: var(--ts-navy);
+      border: 3px solid var(--ink);
+      border-radius: 8px;
+      box-shadow: 3px 4px 0 var(--ink);
+      animation: ts-flip 0.4s calc(1.55s + var(--i) * 0.09s) ease-out both;
+    }
+    .ts-tiles span:nth-child(1) { --i: 0; }
+    .ts-tiles span:nth-child(2) { --i: 1; }
+    .ts-tiles span:nth-child(3) { --i: 2; }
+    .ts-tiles span:nth-child(4) { --i: 3; }
+    .ts-tiles span:nth-child(5) { --i: 4; }
+    .ts-tiles span:nth-child(6) { --i: 5; }
+    .ts-tiles span:nth-child(7) { --i: 6; }
+    @keyframes ts-slide { from { transform: translateX(-60vw); opacity: 0; } }
+    @keyframes ts-flip {
+      0% { transform: perspective(300px) rotateX(-90deg); opacity: 0; }
+      60% { transform: perspective(300px) rotateX(15deg); opacity: 1; }
+      100% { transform: none; }
+    }
+    /* 札の下に、山吹・朱・紺の3本の線が左から伸びる */
+    .ts-stripe {
+      width: min(86vw, 560px);
+      height: 26px;
+      background:
+        linear-gradient(var(--yamabuki), var(--yamabuki)) 0 0 / 100% 6px,
+        linear-gradient(var(--shu), var(--shu)) 0 10px / 100% 6px,
+        linear-gradient(var(--ts-navy), var(--ts-navy)) 0 20px / 100% 6px;
+      background-repeat: no-repeat;
+      transform-origin: left;
+      animation: ts-grow 0.45s 2.35s ease-out both;
+    }
+    @keyframes ts-grow { from { transform: scaleX(0); } }
+    .title-screen button.primary { animation: ts-fade 0.4s 2.6s ease-out both; }
+    @keyframes ts-fade { from { opacity: 0; transform: translateY(12px); } }
+
     /* 動きを減らす設定の人には、動きを止める */
     @media (prefers-reduced-motion: reduce) {
       *, *::before, *::after { animation: none !important; transition: none !important; }
@@ -1232,6 +1365,15 @@
   </style>
 </head>
 <body>
+  <!-- 起動のタイトル画面。デモ動画の冒頭と同じ題字。「はじめる」を押すと消え、いつもの画面になる（app.js） -->
+  <div id="title-screen" class="title-screen" role="dialog" aria-modal="true" aria-labelledby="ts-name">
+    <p id="ts-name" class="sr">ちゃのま　夜7時のかぞくニュース</p>
+    <p class="ts-logo" aria-hidden="true"><span>ち</span><span>ゃ</span><span>の</span><span>ま</span></p>
+    <p class="ts-sub" aria-hidden="true"><span class="ts-banner">夜7時の</span><span class="ts-tiles"><span>か</span><span>ぞ</span><span>く</span><span>ニ</span><span>ュ</span><span>ー</span><span>ス</span></span></p>
+    <div class="ts-stripe" aria-hidden="true"></div>
+    <button id="title-start" class="primary" type="button">はじめる</button>
+  </div>
+
   <header>
     <h1>ちゃのま</h1>
     <div class="row" id="roles" role="group" aria-label="だれが使いますか"></div>

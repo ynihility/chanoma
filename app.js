@@ -41,6 +41,20 @@ const CORNER_TITLES = { 'ひとこと': ['きょうの一言'], 'むかし': ['�
 const FIXED_WORDS = ['ひとこと', 'むかし話', 'コーナー', 'つぎに会う日', '会いたい日', '夜7時', 'かぞくニュース', 'テレ吉', 'もう一度', '見本の番組'];
 
 const $ = (id) => document.getElementById(id);
+
+// 起動のタイトル画面。「はじめる」を押すまで、うしろの画面は押せない・読み上げないようにする。
+// このあとの処理で何かが失敗しても閉じられるよう、ファイルの先のほうで受け口を付ける
+{
+  const screen = $('title-screen');
+  const behind = [...document.body.children].filter((n) => n !== screen && n.tagName !== 'SCRIPT');
+  for (const n of behind) n.inert = true;
+  $('title-start').focus();
+  $('title-start').addEventListener('click', () => {
+    play('tap');
+    for (const n of behind) n.inert = false;
+    screen.hidden = true;
+  }, { once: true });
+}
 // 要素を作り、文字は textContent で入れる
 function el(tag, text, className) {
   const e = document.createElement(tag);
