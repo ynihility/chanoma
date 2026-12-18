@@ -15,6 +15,7 @@ import {
 } from './safe.js';
 import { iconPng } from './icon.mjs';
 import { openStore } from './store.mjs';
+import { openSupabaseStore } from './supabase-store.mjs';
 import { loadVapid, isPushEndpoint, sendPush } from './push.mjs';
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -595,9 +596,19 @@ function clientIp(req) {
   return req.socket.remoteAddress ?? 'unknown';
 }
 
-// 部屋の保存先。CHANOMA_DB（SQLite のファイルの場所）を指定したときだけ、変わるたびに書き、起動のときに読み戻す。
-// 指定がなければ store は null で、部屋はメモリだけに置く（サーバーが止まると忘れる）
-const store = await openStore(process.env.CHANOMA_DB);
+// 部屋の保存先。次のどちらかを指定したときだけ、変わるたびに書き、起動のときに読み戻す。
+// - CHANOMA_DB: SQLite のファイルの場所（ディスクを持てる置き場所向け）
+// - CHANOMA_SUPABASE_URL と CHANOMA_SUPABASE_SECRET_KEY: Supabase の Postgres（Render の Free のように、ディスクを持てない置き場所向け）
+// どちらもなければ store は null で、部屋はメモリだけに置く（サーバーが止まると忘れる）
+const supabaseConfig = { url: process.env.CHANOMA_SUPABASE_URL ?? '', key: process.env.CHANOMA_SUPABASE_SECRET_KEY ?? '' };
+if (process.env.CHANOMA_DB && (supabaseConfig.url || supabaseConfig.key)) {
+  throw new Error('CHANOMA_DB と CHANOMA_SUPABASE_URL は、どちらか一方だけを指定してください');
+}
+// テストで、ローカルに立てた偽の Supabase（http）を使うときだけ http を許し、やり直しの待ち時間を短くする。公開の形では使わない
+const SUPABASE_TEST = !PUBLIC && process.env.CHANOMA_SUPABASE_TEST === '1';
+const store = process.env.CHANOMA_DB
+  ? await openStore(process.env.CHANOMA_DB)
+  : await openSupabaseStore(supabaseConfig, SUPABASE_TEST ? { allowHttp: true, retryWaitsMs: [20, 20, 20] } : {});
 // 通知（Web Push）。鍵の組がそろい、組になっているときだけ使う。ログには変数名だけを出し、値は出さない
 const vapid = loadVapid({ publicKey: process.env.CHANOMA_VAPID_PUBLIC, privateKey: process.env.CHANOMA_VAPID_PRIVATE, subject: process.env.CHANOMA_VAPID_SUBJECT });
 if (vapid.error) console.log(`[push] 通知は使いません（${vapid.error}）`);
@@ -605,7 +616,24 @@ if (vapid.error) console.log(`[push] 通知は使いません（${vapid.error}�
 const PUSH_TEST_ORIGIN = PUBLIC ? '' : process.env.CHANOMA_PUSH_TEST_ORIGIN ?? '';
 const PUSH_OFF = 'このサーバーでは、通知を使えません。';
 const rooms = new Map();
-const loaded = store?.load();
+// 起動のときに読み戻す。外の DB に届かないときは何回か待ってやり直し、それでも読めなければ起動をやめる
+// （空のまま起動して、保存してある部屋を上書きしないように）
+async function loadSaved() {
+  if (!store) return null;
+  const waits = SUPABASE_TEST ? [20, 20, 20] : [2_000, 5_000, 10_000];
+  for (let i = 0; ; i++) {
+    try {
+      return await store.load();
+    } catch (err) {
+      if (i >= waits.length) {
+        console.log('[store] 保存してある部屋を読めないので、起動をやめます');
+        process.exit(1);
+      }
+      await new Promise((r) => setTimeout(r, waits[i]));
+    }
+  }
+}
+const loaded = await loadSaved();
 if (loaded) {
   for (const [code, saved] of loaded.rooms) {
     // 保存した中身に、足りない項目があっても動くように、決まった形にそろえる。作りかけの番組（generating）は持ち越さない
@@ -1097,6 +1125,9 @@ function removeMember(req, code, id, res) {
   sendJson(res, 200, { ok: true });
 }
 
+// コードを作り直している最中の部屋（保存先の書き換えを待っている間）
+const rotating = new Set();
+
 // POST /api/room/:code/rotate: 部屋のコードを作り直す（部屋を作った端末だけ）。古いコードは、すぐ使えなくなる。
 // 参加している端末には、次の同期で新しいコードを教える。まだ使われていない招待も、すべて使えなくする（外に漏れた招待を止めるため）
 async function rotateRoom(req, code, res) {
@@ -1104,6 +1135,7 @@ async function rotateRoom(req, code, res) {
   const device = headerDevice(req);
   const room = findRoom(code, device);
   requireCreator(room, device);
+  if (rotating.has(room.code)) throw new PublicError(409, '部屋のコードを作り直しているところです。少し待ってから、もう一度お試しください。');
   if (hitCount(rotateHits, device, DAY_MS) >= ROTATES_PER_DEVICE_PER_DAY) {
     throw new PublicError(429, `部屋のコードを作り直せるのは、1日${ROTATES_PER_DEVICE_PER_DAY}回までです。あした、もう一度お試しください。`);
   }
@@ -1112,7 +1144,13 @@ async function rotateRoom(req, code, res) {
   while (rooms.has(next) || moves.has(next)) next = newRoomCode();
   const t = now();
   // 保存先を先に書き換える。失敗したら、メモリは元のまま（500 を返す）で、保存先と食い違わない
-  store?.renameRoom(code, next, t);
+  // （Supabase のときは書き終わるまで待つ。待っている間に同じ部屋をもう一度作り直さないように、印を付けておく）
+  rotating.add(code);
+  try {
+    await store?.renameRoom(code, next, t);
+  } finally {
+    rotating.delete(code);
+  }
   rooms.delete(code);
   room.code = next;
   room.invites = [];
@@ -1258,6 +1296,23 @@ setInterval(() => {
     console.log(`[room] 掃除に失敗しました（${err?.code ?? 'error'}）`);
   }
 }, SWEEP_MS).unref();
+
+// 止めるように言われたら（Render は入れ替えや休止のときに SIGTERM を送る）、並んでいる保存を送り切ってから終わる
+let stopping = false;
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.on(signal, async () => {
+    if (stopping) return;
+    stopping = true;
+    server.close();
+    try {
+      const done = store?.pendingWrites ? await store.close(20_000) : (store?.close(), true);
+      if (!done) console.log('[store] 送り切れなかった保存があります');
+    } catch {
+      console.log('[store] 終わるときの保存に失敗しました');
+    }
+    process.exit(0);
+  });
+}
 
 server.listen(PORT, HOST, () => {
   console.log(PUBLIC
