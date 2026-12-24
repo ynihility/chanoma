@@ -600,7 +600,8 @@ function clientIp(req) {
 // - CHANOMA_DB: SQLite のファイルの場所（ディスクを持てる置き場所向け）
 // - CHANOMA_SUPABASE_URL と CHANOMA_SUPABASE_SECRET_KEY: Supabase の Postgres（Render の Free のように、ディスクを持てない置き場所向け）
 // どちらもなければ store は null で、部屋はメモリだけに置く（サーバーが止まると忘れる）
-const supabaseConfig = { url: process.env.CHANOMA_SUPABASE_URL ?? '', key: process.env.CHANOMA_SUPABASE_SECRET_KEY ?? '' };
+// 画面に貼るときに前後に付いた空白や改行は、取り除く
+const supabaseConfig = { url: (process.env.CHANOMA_SUPABASE_URL ?? '').trim(), key: (process.env.CHANOMA_SUPABASE_SECRET_KEY ?? '').trim() };
 if (process.env.CHANOMA_DB && (supabaseConfig.url || supabaseConfig.key)) {
   throw new Error('CHANOMA_DB と CHANOMA_SUPABASE_URL は、どちらか一方だけを指定してください');
 }

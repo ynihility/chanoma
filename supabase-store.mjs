@@ -14,6 +14,10 @@ const PAGE = 500;
 const RETRY_WAITS_MS = [500, 2_000, 5_000];
 const REQUEST_TIMEOUT_MS = 15_000;
 
+// Postgres の jsonb は、半分に切れた絵文字（組になっていないサロゲート）と U+0000 を受け付けず、行をまるごと断る。
+// 1文字のせいで部屋全体が保存されなくなるのを防ぐため、送る前に、切れた絵文字は U+FFFD に置き換え、U+0000 は取り除く
+const forPostgres = (key, value) => (typeof value === 'string' ? value.toWellFormed().replaceAll('\u0000', '') : value);
+
 // 設定を確かめる。問題があれば { error }（値は返さず、変数名だけを返す）。allowHttp はテストで偽の窓口を使うときだけ
 export function checkSupabaseConfig({ url, key }, { allowHttp = false } = {}) {
   if (!url && !key) return { off: true };
@@ -51,7 +55,7 @@ export async function openSupabaseStore({ url, key }, { allowHttp = false, fetch
     const res = await fetchImpl(`${base}${pathAndQuery}`, {
       method,
       headers,
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : JSON.stringify(body, forPostgres),
       redirect: 'error',
       signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });

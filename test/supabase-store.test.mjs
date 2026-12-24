@@ -71,7 +71,10 @@ function fakeSupabase() {
         state.fail--;
         return send(503, { message: 'unavailable' });
       }
-      const body = chunks.length ? JSON.parse(Buffer.concat(chunks).toString()) : undefined;
+      const raw = Buffer.concat(chunks).toString();
+      // 本物の Postgres（jsonb）と同じように、組になっていないサロゲートと U+0000 は断る
+      if (/\\u0000|\\ud[89a-f][0-9a-f]{2}/i.test(raw)) return send(400, { message: 'invalid input syntax for type json' });
+      const body = raw ? JSON.parse(raw) : undefined;
       if (req.method !== 'GET' && state.delayMs) await wait(state.delayMs);
       const m = url.pathname.match(/^\/rest\/v1\/(rpc\/)?([a-z_]+)$/);
       if (!m) return send(404, {});
@@ -270,6 +273,40 @@ test('作り直しを保存できないときは 500 を返し、古いコード
       assert.equal((await call(app, 'GET', `/api/room/${code}?since=0`)).status, 200);
       assert.deepEqual([...state.db.rooms.keys()], [code]);
       assert.match(app.log, /部屋のコードの作り直しに失敗しました（状態 500）/);
+    } finally {
+      await stopApp(app);
+    }
+  });
+});
+
+test('半分に切れた絵文字の投稿が混ざっても、部屋の保存は止まらない', async () => {
+  await withSupabase(async (state, env) => {
+    let app = await startApp(env);
+    let code;
+    try {
+      code = await newRoom(app);
+      assert.equal((await sendPost(app, code, { ...A, text: '切れた絵文字\ud83d' })).status, 200);
+      assert.equal((await sendPost(app, code, { ...A, id: 'a2', text: 'ふつうの絵文字👵' })).status, 200);
+    } finally {
+      await stopApp(app);
+    }
+    assert.doesNotMatch(app.log, /失敗しました/);
+    app = await startApp(env);
+    try {
+      const room = await call(app, 'GET', `/api/room/${code}?since=0`);
+      assert.deepEqual(room.json.posts.map((p) => p.text), ['切れた絵文字\ufffd', 'ふつうの絵文字👵']);
+    } finally {
+      await stopApp(app);
+    }
+  });
+});
+
+test('URL と鍵の前後に空白や改行が付いていても、取り除いて使う', async () => {
+  await withSupabase(async (state, env) => {
+    const app = await startApp({ CHANOMA_SUPABASE_URL: ` ${env.CHANOMA_SUPABASE_URL}\n`, CHANOMA_SUPABASE_SECRET_KEY: `${KEY} \n` });
+    try {
+      assert.match(app.log, /部屋を 0 室読み戻しました/);
+      assert.equal(state.badAuth, 0);
     } finally {
       await stopApp(app);
     }
