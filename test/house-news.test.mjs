@@ -84,3 +84,37 @@ test('サーバー: ふだんは、API キーがあっても Claude を呼ばず
     fake.close();
   }
 });
+
+// AI を使わない番組づくりは、その場で終わる。終わった約束が部屋に残ると、投稿を直しても、その日はずっと失敗し続けてしまう
+test('サーバー: 番組づくりに失敗しても、投稿を直せば、同じ日に作り直せる', async () => {
+  const probe = http.createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const { port } = probe.address();
+  await new Promise((r) => probe.close(r));
+  const env = { ...process.env, PORT: String(port) };
+  for (const key of ['CHANOMA_AI', 'CHANOMA_DB', 'CHANOMA_SUPABASE_URL', 'CHANOMA_SUPABASE_SECRET_KEY', 'CHANOMA_PUBLIC']) delete env[key];
+  const child = spawn('node', ['server.mjs'], { cwd: fileURLToPath(new URL('..', import.meta.url)), env, stdio: ['ignore', 'pipe', 'ignore'] });
+  try {
+    let log = '';
+    child.stdout.on('data', (d) => (log += d));
+    while (!log.includes('番組:')) await once(child.stdout, 'data');
+    const device = 'a'.repeat(64);
+    const call = async (method, path, body) => {
+      const res = await fetch(`http://127.0.0.1:${port}/api/room${path}`, {
+        method, headers: { 'x-chanoma-device': device, ...(body ? { 'content-type': 'application/json' } : {}) }, body: body && JSON.stringify(body),
+      });
+      return { status: res.status, data: await res.json() };
+    };
+    const { code } = (await call('POST', '', { device })).data;
+    // はじめのあいさつの言いかえを、すべて投稿の文にすると、使えるあいさつがなくなって失敗する
+    const texts = ['こんばんは、テレ吉です。かぞくニュースの時間です。', 'テレ吉です。今夜の番組を、はじめます。', 'ニュースの時間です。'];
+    for (const [i, text] of texts.entries()) {
+      assert.equal((await call('POST', `/${code}/posts`, { device, post: { id: `p${i}`, who: 'まご', topic: 'そら', text } })).status, 200);
+    }
+    assert.equal((await call('POST', `/${code}/news`, {})).status, 500);
+    for (const id of ['p0', 'p2']) assert.equal((await call('DELETE', `/${code}/posts/${id}`)).status, 200);
+    assert.equal((await call('POST', `/${code}/news`, {})).status, 200);
+  } finally {
+    child.kill();
+  }
+});

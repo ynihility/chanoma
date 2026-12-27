@@ -976,6 +976,8 @@ async function makeRoomNews(req, code, res) {
     room.tries.count++;
     saveRoom(room);
     gen = { day: today, waiters: 0, done: false, abort: new AbortController(), promise: null };
+    // 約束を作る前に置く。AI を使わないときは、下の処理がその場で最後まで進むので、あとから置くと、終わった約束が部屋に残ってしまう
+    room.generating = gen;
     inFlight++;
     gen.promise = (async () => {
       try {
@@ -1000,7 +1002,6 @@ async function makeRoomNews(req, code, res) {
         if (room.generating === gen) room.generating = null;
       }
     })();
-    room.generating = gen;
   }
   const program = await waitForProgram(gen, res);
   sendJson(res, 200, { made: true, program: publicProgram(gen.day, program) });
