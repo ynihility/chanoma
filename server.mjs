@@ -245,6 +245,8 @@ const SECURITY_HEADERS = {
   'Content-Security-Policy': "frame-ancestors 'none'",
   'Referrer-Policy': 'no-referrer',
   'Permissions-Policy': 'microphone=(self)',
+  // 公開では、次からは必ず https で開かせる（http で開いた最初の通信を、途中で書き換えられないように）
+  ...(PUBLIC ? { 'Strict-Transport-Security': 'max-age=31536000' } : {}),
 };
 
 function sendJson(res, status, data) {
@@ -1288,6 +1290,15 @@ const server = http.createServer(async (req, res) => {
 server.headersTimeout = 10_000;
 server.requestTimeout = 30_000;
 
+// 起動のときにも、1回掃除する。無料の置き場所は、使われないとすぐ止まるので、1時間ごとの掃除だけでは一度も回らず、
+// 消すと約束した前の日の投稿・期限の切れた招待・使われていない部屋が、保存先に残り続けるため
+if (loaded) {
+  try {
+    sweep();
+  } catch (err) {
+    console.log(`[room] 掃除に失敗しました（${err?.code ?? 'error'}）`);
+  }
+}
 // 部屋の掃除。タイマーは、これだけでは終了を止めないようにしておく（unref）
 // 掃除で保存先（SQLite）が例外を出しても、サーバーは止めない（記録には種類だけを出す）
 setInterval(() => {

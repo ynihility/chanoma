@@ -8,7 +8,7 @@ import http from 'node:http';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { checkSupabaseConfig } from '../supabase-store.mjs';
+import { checkSupabaseConfig, openSupabaseStore } from '../supabase-store.mjs';
 
 const ROOT = fileURLToPath(new URL('..', import.meta.url));
 const wait = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -168,6 +168,8 @@ async function startApp(env) {
 async function stopApp(app) {
   if (app.child.exitCode !== null) return;
   const done = new Promise((r) => app.child.once('exit', r));
+  // Windows の kill は、SIGTERM を届けずにすぐ止める。並んでいる保存が届くのを待ってから止める
+  if (process.platform === 'win32') await wait(500);
   app.child.kill();
   await done;
 }
@@ -326,7 +328,7 @@ test('一時的に送れなくても、やり直して保存する', async () =>
   });
 });
 
-test('止めるように言われたら、並んでいる保存を送り切ってから終わる', async () => {
+test('止めるように言われたら、並んでいる保存を送り切ってから終わる', { skip: process.platform === 'win32' ? 'Windows では SIGTERM が届かない' : false }, async () => {
   await withSupabase(async (state, env) => {
     let app = await startApp(env);
     let code;
@@ -346,6 +348,44 @@ test('止めるように言われたら、並んでいる保存を送り切っ�
     } finally {
       await stopApp(app);
     }
+  });
+});
+
+test('起動のときに、前の日の投稿・期限の切れた招待・使われていない部屋を、保存先からも消す', async () => {
+  await withSupabase(async (state, env) => {
+    const code = 'R'.repeat(22);
+    const stale = 'S'.repeat(22);
+    const t = Date.parse('2026-11-05T03:00:00Z');
+    const members = [{ d: DEVICE, m: 'M'.repeat(8), at: t, creator: true, label: '' }];
+    const old = { post: A, key: DEVICE, at: t - 86_400_000, day: '2026-11-04' };
+    state.db.rooms.set(code, { code, meta: { posts: [old], touchedAt: t - 86_400_000, lastAt: t - 86_400_000, members, invites: [{ t: 'I'.repeat(26), exp: t - 1000 }] } });
+    state.db.rooms.set(stale, { code: stale, meta: { posts: [old], touchedAt: t - 4 * 86_400_000, lastAt: 1, members, invites: [] } });
+    const app = await startApp(env);
+    try {
+      await until(() => !state.db.rooms.has(stale) && state.db.rooms.get(code).meta.posts.length === 0);
+      assert.deepEqual(state.db.rooms.get(code).meta.invites, []);
+      assert.equal(state.db.rooms.get(code).meta.members.length, 1);
+    } finally {
+      await stopApp(app);
+    }
+  });
+});
+
+test('部屋の保存がやり直しても失敗したら、あとでいまの中身を送り直す。消した部屋は作り直さない', async () => {
+  await withSupabase(async (state, env) => {
+    const store = await openSupabaseStore({ url: env.CHANOMA_SUPABASE_URL, key: KEY }, { allowHttp: true, retryWaitsMs: [], resaveMs: 100, log: () => {} });
+    const room = { members: ['a', 'b'] };
+    state.fail = 1;
+    store.saveRoom('r1', room);
+    room.members = ['a'];
+    await until(() => state.db.rooms.has('r1'));
+    assert.deepEqual(state.db.rooms.get('r1').meta.members, ['a']);
+    state.fail = 1;
+    store.saveRoom('r1', room);
+    store.deleteRoom('r1');
+    await until(() => !state.db.rooms.has('r1'));
+    await wait(300);
+    assert.equal(state.db.rooms.has('r1'), false);
   });
 });
 

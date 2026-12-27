@@ -3,6 +3,8 @@
 // store.mjs（SQLite）と同じ名前の関数を持つ。外部ライブラリは使わず、Supabase の REST の窓口（PostgREST）に fetch で送る。
 // - 書き込みは、呼ばれた順に1本の列に並べて、1件ずつ送る（順番が入れ替わって、古い中身で上書きしないように）
 // - 送れないときは、少し待って3回までやり直す。それでもだめなら記録に出して、次の書き込みに進む
+// - 部屋の保存だけは、あとで（1分ごとに）いまの中身を送り直す。端末の取り消しが保存されないまま再起動すると、
+//   取り消したはずの端末と招待が生き返るため
 // - 部屋のコードの作り直し（renameRoom）だけは、終わるまで待てるように Promise を返す（失敗したら、呼んだ側が 500 にする）
 // - サーバーが止まるときは close() で、並んでいる書き込みを送り切ってから終わる
 // 秘密の鍵（sb_secret_...）は apikey のヘッダーだけで送る。鍵の値は、記録にもエラーの文にも出さない。
@@ -12,6 +14,7 @@ const metaOf = (room) => Object.fromEntries(META_KEYS.filter((k) => room[k] !== 
 
 const PAGE = 500;
 const RETRY_WAITS_MS = [500, 2_000, 5_000];
+const RESAVE_MS = 60_000;
 const REQUEST_TIMEOUT_MS = 15_000;
 
 // Postgres の jsonb は、半分に切れた絵文字（組になっていないサロゲート）と U+0000 を受け付けず、行をまるごと断る。
@@ -40,7 +43,7 @@ export function checkSupabaseConfig({ url, key }, { allowHttp = false } = {}) {
   return { base: `${u.origin}/rest/v1` };
 }
 
-export async function openSupabaseStore({ url, key }, { allowHttp = false, fetchImpl = fetch, retryWaitsMs = RETRY_WAITS_MS, log = console.log } = {}) {
+export async function openSupabaseStore({ url, key }, { allowHttp = false, fetchImpl = fetch, retryWaitsMs = RETRY_WAITS_MS, resaveMs = RESAVE_MS, log = console.log } = {}) {
   const cfg = checkSupabaseConfig({ url, key }, { allowHttp });
   if (cfg.off) return null;
   if (cfg.error) throw new Error(cfg.error);
@@ -122,12 +125,35 @@ export async function openSupabaseStore({ url, key }, { allowHttp = false, fetch
     }
   }
 
+  // 保存できていない部屋（いまのコード → 部屋）と、消した部屋のコード（送り直しで、消した部屋を作り直さないため）
+  const unsaved = new Map();
+  const deleted = new Set();
+  let resaveTimer = null;
+  function resaveUnsaved() {
+    clearTimeout(resaveTimer);
+    resaveTimer = null;
+    const list = [...unsaved];
+    unsaved.clear();
+    for (const [code, room] of list) saveRoom(code, room);
+  }
+  function saveRoom(code, room) {
+    const meta = metaOf(room);
+    enqueue('部屋の保存', () => call('POST', '/rooms?on_conflict=code', { body: [{ code: resolve(code), meta }], prefer: 'resolution=merge-duplicates,return=minimal' })).then(
+      () => unsaved.delete(resolve(code)),
+      (err) => {
+        // 断られたもの（400 など）は、送り直しても同じなので、控えない
+        if (!retryable(err) || deleted.has(resolve(code))) return;
+        unsaved.set(resolve(code), room);
+        resaveTimer ??= setTimeout(resaveUnsaved, resaveMs).unref();
+      },
+    );
+  }
+
   return {
-    saveRoom(code, room) {
-      const meta = metaOf(room);
-      fireAndForget('部屋の保存', () => call('POST', '/rooms?on_conflict=code', { body: [{ code: resolve(code), meta }], prefer: 'resolution=merge-duplicates,return=minimal' }));
-    },
+    saveRoom,
     deleteRoom(code) {
+      deleted.add(resolve(code));
+      unsaved.delete(resolve(code));
       fireAndForget('部屋の削除', () => call('POST', '/rpc/chanoma_delete_room', { body: { p_code: resolve(code) }, prefer: 'return=minimal' }));
     },
     saveProgram(code, date, program) {
@@ -176,6 +202,7 @@ export async function openSupabaseStore({ url, key }, { allowHttp = false, fetch
     },
     // 並んでいる書き込みを送り切る。待つのは timeoutMs まで
     async close(timeoutMs = 20_000) {
+      resaveUnsaved();
       if (pending === 0) return true;
       let timer;
       const done = await Promise.race([
