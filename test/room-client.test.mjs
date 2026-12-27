@@ -6,7 +6,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   DEVICE_KEY, ROOM_KEY, SHELF_KEY, PUSH_STOP_KEY, SHELF_MAX_ITEMS, SHELF_MAX_BYTES,
-  parseInvite, parseJoin, hasInvite, inviteLink, shiftDate, datesToOffer, datesToFetch, chunk, fitShelf,
+  parseInvite, parseJoin, parsePasted, hasInvite, inviteLink, shiftDate, datesToOffer, datesToFetch, chunk, fitShelf,
   normalizeShelfItem, programForOffer, loadShelf, loadRoomRecord, checkRoomProgram,
   loadDeviceKey, hashDeviceKey, createRoomClient, deviceDay,
 } from '../room.js';
@@ -102,6 +102,20 @@ test('招待リンク: #i= の招待のコード（26字）を読む。部屋の
   assert.equal(parseJoin(`#i=${INVITE}`), INVITE);
   for (const bad of ['', '#i=', `#i=${CODE}`, `#i=${INVITE}x`, `#r=${INVITE}`, null]) assert.equal(parseJoin(bad), '', String(bad));
   assert.equal(hasInvite('#i=abc'), true);
+});
+
+test('貼られた文字: 招待の文をまるごと貼っても、改行が消えて文がつながっても、招待のコードを取り出す', () => {
+  const INVITE = 'C'.repeat(26);
+  const url = `https://chanoma.example/#i=${INVITE}`;
+  const text = 'ちゃのまの、家族の部屋にさそいます。このリンクを開くと、部屋に入れます（24時間で使えなくなります）。';
+  for (const ok of [url, INVITE, `${text}\n${url}`, `${text}${url}`, `${url}${text}`, `${url} ${text}`, url.replace('#', '%23'), `  ${url}\n`]) {
+    assert.deepEqual(parsePasted(ok), { invite: INVITE }, ok);
+  }
+  assert.deepEqual(parsePasted(`https://chanoma.example/#r=${CODE}`), { code: CODE });
+  assert.deepEqual(parsePasted(CODE), { code: CODE });
+  assert.deepEqual(parsePasted('abc'), { code: 'abc' });
+  // リンクが抜けた文や、コードの付いていないリンクは、打ち間違いと分けて知らせる
+  for (const none of [text, 'https://chanoma.example', 'https://chanoma.example/#i=短い']) assert.deepEqual(parsePasted(none), { noLink: true }, none);
 });
 
 test('日付: shiftDate は端末の時計を使わず、月またぎ・年またぎも数える', () => {

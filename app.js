@@ -4,7 +4,7 @@ import {
   STORAGE_KEY, MAX_POSTS, TODAY_TOPICS, NEXT_TOPICS, WISH_DATE_TOPIC, HEADLINES, ANIMALS, STAMPS,
   DEFAULT_ROLES, cleanPosts, cleanPost, cleanDate, cleanRoles, checkNews, checkPostWords, reasonFact, loadState, serializeState,
 } from './safe.js';
-import { createRoomClient, parseInvite, parseJoin, hasInvite, SYNC_MS } from './room.js';
+import { createRoomClient, parseInvite, parseJoin, parsePasted, hasInvite, SYNC_MS } from './room.js';
 import { play, setMuted, hostBlips, stopBlips, SOUND_KEY, loadMuted } from './sound.js';
 import { voiceSupported, listen } from './voice.js';
 import { spriteCanvas } from './pixel.js';
@@ -2008,12 +2008,13 @@ async function enterByCode() {
     roomSay('部屋のコードを入れてください。');
     return;
   }
-  // 招待のリンクをそのまま貼られたときは、「#i=」（招待）か「#r=」（部屋のコード）を取り出す。
-  // 取り出せなければ、打たれた文字のまま確かめる。招待のコードは26字、部屋のコードは22字なので、長さで見分ける
-  const hashAt = typed.search(/#[ir]=/);
-  const hash = hashAt >= 0 ? typed.slice(hashAt).split(/\s/)[0] : '';
-  const invite = parseJoin(hash) || (typed.length === 26 ? typed : '');
-  const code = parseInvite(hash) || typed;
+  const { invite, code, noLink } = parsePasted(typed);
+  if (noLink) {
+    popEl($('room-code'), 'shake');
+    play('error');
+    roomSay('招待のリンクが見つかりません。「#i=」の入ったリンクを、最後までコピーして貼ってください。なければ、新しい招待を送ってもらってください。');
+    return;
+  }
   joining = true;
   try {
     // 別の部屋に入っているときだけ、確かめる（入っていないときは、入るために打ったので）
@@ -2098,7 +2099,8 @@ $('room-share').addEventListener('click', async () => {
   roomSay('');
   if (navigator.share) {
     try {
-      await navigator.share({ title: 'ちゃのま', text, url });
+      // リンクは文の中に入れる。url を別に渡すと、文だけを受け取るアプリで、リンクが抜け落ちるため
+      await navigator.share({ title: 'ちゃのま', text: `${text}\n${url}` });
       readyInvite = null;
       return;
     } catch (e) {

@@ -51,6 +51,19 @@ export function hasInvite(hash) {
   const params = new URLSearchParams(hash.slice(1));
   return params.has('r') || params.has('i');
 }
+// 欄に貼られた文字から、招待のコードか部屋のコードを取り出す。{ invite, code, noLink } のどれか1つだけが入る。
+// 招待の文をまるごと貼ると、1行の欄では改行が消えて、リンクのすぐ後ろに文がつながることがある。
+// アプリによっては「#」が「%23」に変わる。どちらでも読めるよう、印の後ろの決まった字数だけを取る。
+// noLink は、招待の文だけでリンクが入っていないとき（コードの打ち間違いと、案内を分けるため）
+export function parsePasted(text) {
+  const typed = typeof text === 'string' ? text.trim() : '';
+  const plain = typed.replace(/%23/g, '#').replace(/%3D/gi, '=');
+  const invite = plain.match(/#i=([A-Za-z0-9]{26})/)?.[1] ?? (isInviteCode(typed) ? typed : '');
+  if (invite) return { invite };
+  const code = plain.match(/#r=([A-Za-z0-9]{22})/)?.[1];
+  if (code) return { code };
+  return /[^\x21-\x7e]|:\/\//.test(typed) ? { noLink: true } : { code: typed };
+}
 // 家族に送る招待リンク。部屋のコードではなく、24時間で使えなくなる招待のコードを入れる
 export const inviteLink = (origin, invite) => `${origin}/#i=${invite}`;
 
