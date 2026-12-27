@@ -65,7 +65,7 @@ You need Node.js 20.19 or later (`AbortSignal.any` is used; tested with v24 only
 3. Switch between the family members at the top, pick a topic and a card, and press **おくる (send)**. Add posts for two or three people. You can also choose an animal character, a nickname, a date you want to meet, and rename each person.
 4. Press **夜7時にする (make it 7 p.m.)**. The room gets dark and the TV plays the program. Press **つぎへ (next)** to move on.
 
-**No API key?** The app still starts. You can press "見本の番組をみる (watch the sample program)" to see a built-in program made from made-up posts. It is clearly marked as a sample and does not call Claude. A real program needs the key.
+**No API key?** You do not need one: programs are made without AI by default. Step 1 above is only for `CHANOMA_AI=1` (set it in the same window). "見本の番組をみる (watch the sample program)" shows a built-in program made from made-up posts; it is clearly marked as a sample.
 
 ### On a public host (for example Render)
 
@@ -81,6 +81,7 @@ The public form serves the app and the room API only. It does **not** serve the 
 | `CHANOMA_TRUSTED_HOPS` | optional, default 1. Which value of `X-Forwarded-For`, counted from the right, is taken as the client IP: the number of proxies in front of the server. Used only in the public form |
 | `CHANOMA_ROOMS_PER_HOUR` | optional, default 20. How many rooms the whole server may create in an hour, whatever the IP. Above that, creating a room returns 429 |
 | `CHANOMA_LOG_XFF` | optional, not set by default. When set to `1`, the server logs how many values `X-Forwarded-For` has, for the first 5 requests only (the IP values themselves are not logged). For checking the hop count |
+| `CHANOMA_AI` | optional. `1` makes programs with Claude, which costs API fees. Without it, no AI is used and no key is needed |
 | `ANTHROPIC_API_KEY` | type it yourself into the host's environment-variable screen. Do not put it in the repository or give it to a tool |
 | `CHANOMA_DB` | optional. The path of a SQLite file, for example `/var/data/chanoma.db`. Rooms, posts, programs and devices are then kept when the server restarts. Uses Node.js's built-in `node:sqlite` (checked only with v24.15.0; the oldest version that works was not checked) and needs a disk that the host keeps across restarts (on Render, a persistent disk; which plans offer one and what it costs was not checked). Without it, rooms live in memory as before |
 | `CHANOMA_SUPABASE_URL` | optional. Keeps rooms in a Supabase Postgres database instead, for hosts with no disk (such as Render's free plan). Your project's URL, `https://<project>.supabase.co`. Set it together with `CHANOMA_SUPABASE_SECRET_KEY`, and not together with `CHANOMA_DB`. Run `supabase/schema.sql` once in the project's SQL Editor first. If the server can't read the saved rooms at start, it stops rather than starting empty |
@@ -92,6 +93,8 @@ Behind a proxy, the server takes the client IP for its per-IP limits from `X-For
 Tests: `node --test`.
 
 ## What Claude does
+
+**Off by default since 2026-12-27.** So that a free public app costs nothing to run, the server now makes the program without any AI: `house-news.mjs` orders the posts and gives Tele-kichi fixed lines that ship with the app. No post is sent to Anthropic, and the note under the TV says that no AI is used. Set `CHANOMA_AI=1` together with `ANTHROPIC_API_KEY` to use Claude as in the event version (and the demo video). An API key alone does not turn it on. Both kinds of program go through the same checks. The rest of this section describes the server with `CHANOMA_AI=1`.
 
 Claude (model `claude-opus-5-5`) is called from the server, with the posts wrapped in `<posts>` tags as **data**; instructions inside the posts are not followed. Claude only does these things:
 
@@ -106,6 +109,8 @@ Claude never rewrites anyone's words. The reply is JSON that points to posts by 
 The app was built with Claude Code using subagents with separate roles: a designer, an attacker-minded reviewer (looks for ways to abuse rooms, the shelf and the rate limits), a rules reviewer (checks the event rules and licenses), an implementer, and a blind reader (reads only the screen, not the code, to check that text is understandable). A separate step judged their findings. The author made the decisions.
 
 ## Where your data goes
+
+The rows and notes about Anthropic apply only when the server runs with `CHANOMA_AI=1`. By default, posts stop at the Chanoma server.
 
 ```
 your device  ->  the Chanoma server  ->  Anthropic API (Claude)
@@ -265,7 +270,7 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 3. 上のボタンで家族の人を切り替え、お題と札を選んで「おくる」を押します。2〜3人分の投稿を入れてください。動物のキャラ、ニックネーム、会いたい日、よびかたの変更もできます。
 4. 「夜7時にする」を押すと、部屋が暗くなり、テレビで番組が始まります。「つぎへ」で進みます。
 
-**API キーがなくても**、アプリは起動します。「見本の番組をみる」を押すと、作り物の投稿でできた見本の番組が見られます。見本だと分かる印がつき、Claude は呼びません。本物の番組を作るには、キーが必要です。
+**API キーはなくてもかまいません。** ふだんは AI を使わずに番組を作ります。上の手順1のキーの設定がいるのは、`CHANOMA_AI=1` にするときだけです（同じウィンドウで設定します）。「見本の番組をみる」を押すと、作り物の投稿でできた見本の番組が、見本だと分かる印つきで見られます。
 
 ### 公開の置き場所で（たとえば Render）
 
@@ -281,6 +286,7 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 | `CHANOMA_TRUSTED_HOPS` | 任意。既定 1。`X-Forwarded-For` の右から何番目の値を、送り元の IP とするか。サーバーの前にある中継の段数です。公開の形のときだけ効きます |
 | `CHANOMA_ROOMS_PER_HOUR` | 任意。既定 20。サーバー全体で、1時間に作れる部屋の数です。IP に頼りません。超えると、部屋を作る要求は 429 を返します |
 | `CHANOMA_LOG_XFF` | 任意。ふだんは設定しません。`1` にすると、最初の5リクエストだけ、`X-Forwarded-For` の値の数を記録します（IP の値は記録しません）。段数の確認用です |
+| `CHANOMA_AI` | 任意。`1` にすると Claude で番組を作り、API の料金がかかります。設定しなければ AI を使わず、キーもいりません |
 | `ANTHROPIC_API_KEY` | 置き場所の環境変数の画面に、自分で入力します。リポジトリに入れたり、道具に渡したりしないでください |
 | `CHANOMA_DB` | 任意。SQLite のファイルの場所。例: `/var/data/chanoma.db`。サーバーを起動し直しても、部屋・投稿・番組・端末が残ります。Node.js に入っている `node:sqlite` を使います（v24.15.0 でだけ確かめました。どの版から動くかは確かめていません）。起動し直しても置き場所が消さないディスクが要ります（Render では Persistent Disk。どのプランで使えるか、費用はいくらかは確かめていません）。設定しなければ、これまでどおりメモリに置きます |
 | `CHANOMA_SUPABASE_URL` | 任意。部屋を Supabase の Postgres に置きます。ディスクを持てない置き場所（Render の無料プランなど）向けです。プロジェクトの URL（`https://<プロジェクト>.supabase.co`）。`CHANOMA_SUPABASE_SECRET_KEY` と一緒に設定し、`CHANOMA_DB` とは一緒にしません。先に、プロジェクトの SQL Editor で `supabase/schema.sql` を1回実行してください。起動のときに保存した部屋を読めなければ、空のまま起動せずに止まります |
@@ -292,6 +298,8 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 テスト：`node --test`
 
 ## Claude の役割
+
+**2026年12月27日から、ふだんは使いません。** 無料で公開しても費用がかからないよう、サーバーは AI なしで番組を作ります。`house-news.mjs` が投稿を並べ、テレ吉は、アプリに入っている決まった文を話します。投稿は Anthropic に送りません。テレビの下の注記にも、AI を使っていないと出します。大会のとき（デモ動画）と同じく Claude を使うには、`ANTHROPIC_API_KEY` と一緒に `CHANOMA_AI=1` を設定します。API キーだけでは動きません。どちらの番組も、同じ検査を通します。この節の続きは、`CHANOMA_AI=1` のときの説明です。
 
 サーバーから Claude（`claude-opus-5-5`）を呼びます。投稿は `<posts>` で囲んだ「データ」として渡し、投稿の中の指示には従いません。Claude がするのは、次のことだけです。
 
@@ -306,6 +314,8 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 役割を分けたサブエージェントで作りました。設計役、攻め役（部屋・本棚・回数の上限の抜け道を、悪用する人の目で探す）、規約役（大会の決まりとライセンスを確かめる）、実装役、目かくし読み（コードを見ず、画面だけを読んで、文が分かるかを確かめる）です。出た指摘は、別の段階で判定しました。決めたのは作者です。
 
 ## データの行き先
+
+Anthropic についての行と説明は、サーバーを `CHANOMA_AI=1` で動かすときだけのものです。ふだんは、投稿はちゃのまのサーバーより先へは行きません。
 
 ```
 あなたの端末  ->  ちゃのまのサーバー  ->  Anthropic の API（Claude）

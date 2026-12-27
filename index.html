@@ -1377,6 +1377,8 @@
     .note a, .site-foot a { color: var(--shu-text); }
     .site-foot { margin: var(--gap-5) auto; text-align: center; }
     .site-foot a { display: inline-block; padding: var(--gap-3) var(--gap-5); background: var(--paper); border: 3px solid var(--ink); border-radius: 8px; }
+    /* AI を使うサーバーのときだけ出す言葉（server.mjs が html に data-ai を付ける） */
+    html:not([data-ai]) .with-ai { display: none; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -1431,7 +1433,7 @@
       </div>
       <div class="row"><button id="room-create" type="button">新しく部屋を作る</button></div>
     </div>
-    <p id="room-notice" class="note" hidden>この部屋のことばは、ちゃのまのサーバーと Claude に送られます。投稿は翌朝に部屋から消えます。番組になった分は、投稿の文ごと、部屋が使われるあいだ残ります。部屋を作るか入る前に、<a href="/about#privacy">データの扱い</a>と<a href="/about#terms">利用のきまり</a>を読んでください。</p>
+    <p id="room-notice" class="note" hidden>この部屋のことばは、ちゃのまのサーバー<span class="with-ai">と Claude </span>に送られます。投稿は翌朝に部屋から消えます。番組になった分は、投稿の文ごと、部屋が使われるあいだ残ります。部屋を作るか入る前に、<a href="/about#privacy">データの扱い</a>と<a href="/about#terms">利用のきまり</a>を読んでください。</p>
     <div role="status"><p id="room-msg" class="msg" hidden></p></div>
     <!-- 共有もコピーもできないときだけ、招待のリンクをここに出す（手でコピーしてもらう） -->
     <input id="room-link" type="text" readonly hidden aria-label="招待のリンク">
@@ -1502,7 +1504,7 @@
         <div class="row" style="margin-top: 12px">
           <button id="voice" type="button">声で入れる</button>
         </div>
-        <p class="note">声は保存しません。音声認識はブラウザの機能で、提供元のサーバーに送られる場合があります。整えるために話の文章はClaudeに送ります。</p>
+        <p class="note">声は保存しません。音声認識はブラウザの機能で、提供元のサーバーに送られる場合があります。<span class="with-ai">整えるために話の文章はClaudeに送ります。</span></p>
         <p class="note">声は文字になって、入力欄に入ります。まちがいがないか見てから、「おくる」を押してください。</p>
       </div>
       <p class="label" id="stamps-label">スタンプ（おすと、すぐ送れます）</p>
@@ -1564,6 +1566,8 @@
       </div>
       <div class="tv-legs" aria-hidden="true"><span></span><span></span></div>
       <p class="note slip" id="slip"><span class="nw">テレ吉の言葉</span>は、<span class="nw">AI（Claude）</span>が考えています。<span class="nw">家族の言葉</span>は、そのまま出しています。</p>
+      <!-- AI を使わずに作った番組のときに、上の注記のかわりに出す -->
+      <p class="note slip" id="slip-app" hidden><span class="nw">テレ吉の言葉</span>は、<span class="nw">アプリに入っている</span><span class="nw">決まった文</span>です（AI は使っていません）。<span class="nw">家族の言葉</span>は、そのまま出しています。</p>
       <!-- 見本の番組のときだけ、上の注記のかわりに出す（app.js が hidden を切り替える） -->
       <p class="note slip" id="slip-sample" hidden>これは<span class="nw">見本の番組</span>です。アプリに入っている、<span class="nw">つくりものの家族</span>の投稿と文を流しています（AI には送っていません）。<span class="nw">テレ吉の言葉は、</span><span class="nw">開発のときに</span><span class="nw">AI（Claude）が</span><span class="nw">考えたものです。</span></p>
       <!-- 部屋の番組のときの案内（きょうの番組はもうできています／再放送／端末から戻した、など） -->

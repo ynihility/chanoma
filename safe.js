@@ -574,6 +574,8 @@ export function checkNews(news, posts) {
   // ここでは「あれば検査し、なければ無しで通す」（この2つを外しても、番組が動くようにしておくため）。
   // 理由の文には「」を入れない（server.mjs の頼み方の選び方が、「」の中を取り除くため）
   const result = { opening: greetings.opening, segments, closing: greetings.closing };
+  // AI を使わず、アプリの決まった言葉で作った番組の印（house-news.mjs）。画面の「AI が考えています」の表示を出し分けるのに使う
+  if (news.by === 'app') result.by = 'app';
   if (feature !== undefined) {
     if (typeof feature !== 'string' || !FEATURES.includes(feature)) return bad('特集名の形が違う');
     if (!featureFits(feature, posts)) return bad('特集名が投稿と合わない');

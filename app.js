@@ -1044,12 +1044,15 @@ function tableStep(news, byId) {
   return { kind: 'table', feature: news.feature, corners };
 }
 
+// いま映している番組が、AI を使わず、アプリの決まった言葉で作ったものか
+const byApp = () => show.steps[0]?.byApp === true;
+
 // 番組を、画面に映す順番の一覧にする。本文は投稿のほうから取り、Claude の返事からは取らない。
 // はじめの次に、今夜の番組表を1場面入れる
 function buildSteps(news, posts, nextDate) {
   const byId = new Map(posts.map((p) => [p.id, p]));
   return [
-    { kind: 'opening', host: news.opening },
+    { kind: 'opening', host: news.opening, ...(news.by === 'app' ? { byApp: true } : {}) },
     tableStep(news, byId),
     ...news.segments.map((s) => ({ kind: 'segment', corner: s.corner, host: s.host, post: byId.get(s.from), nextDate })),
     { kind: 'closing', host: news.closing },
@@ -1069,7 +1072,7 @@ function hostChip() {
     // 札が行より長い狭い画面では、「テレ吉」と「（見本）」の切れ目で折れる。「（見本）」は小さめにして、札を細くする
     chip.append(nw('テレ吉'), el('span', '（見本）', 'nw tail'));
   } else {
-    chip.setAttribute('aria-label', 'テレ吉（AI が考えた言葉）');
+    chip.setAttribute('aria-label', byApp() ? 'テレ吉（アプリの決まった言葉）' : 'テレ吉（AI が考えた言葉）');
     chip.append('テレ吉');
   }
   return chip;
@@ -1098,7 +1101,8 @@ function airBand(rerun) {
 
 // テレビの下の注記を、いま映しているものに合わせる（見本の番組のときは、見本用の注記）
 function syncSlip() {
-  $('slip').hidden = Boolean(show.sample);
+  $('slip').hidden = Boolean(show.sample) || byApp();
+  $('slip-app').hidden = Boolean(show.sample) || !byApp();
   $('slip-sample').hidden = !show.sample;
 }
 
@@ -1809,7 +1813,9 @@ function onRoomChanged() {
   startSync();
 }
 
-const JOIN_ASK = 'この部屋に入りますか？\nこの部屋のことばは、ちゃのまのサーバーと Claude に送られます。投稿は翌朝に部屋から消えます。番組になった分は、投稿の文ごと、部屋が使われるあいだ残ります。';
+// AI を使うサーバーのときだけ、サーバーが html に data-ai を付ける
+const SENT_TO = document.documentElement.dataset.ai ? 'ちゃのまのサーバーと Claude' : 'ちゃのまのサーバー';
+const JOIN_ASK = 'この部屋に入りますか？\nこの部屋のことばは、' + SENT_TO + 'に送られます。投稿は翌朝に部屋から消えます。番組になった分は、投稿の文ごと、部屋が使われるあいだ残ります。';
 // リンクから開いたときだけ添える。同じ機械でも、ブラウザやホーム画面のアプリが違うと、別の端末になるため
 const LINK_ASK = '\n\nいつもは別のブラウザや、ホーム画面の「ちゃのま」で使っている人は、キャンセルを押し、いつもの画面の「部屋に入る」に招待の文を貼ってください。';
 const SWITCH_ASK = 'この部屋に入りますか？（いまの部屋の投稿と本棚は、この端末に残ります）';

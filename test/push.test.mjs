@@ -164,7 +164,7 @@ async function startApp(env = {}, port) {
   const child = spawn('node', ['server.mjs'], {
     cwd: ROOT,
     env: {
-      ...process.env, PORT: String(port), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ANTHROPIC_API_KEY: 'FAKE_TEST_KEY_NOT_A_REAL_KEY',
+      ...process.env, CHANOMA_AI: '1', PORT: String(port), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ANTHROPIC_API_KEY: 'FAKE_TEST_KEY_NOT_A_REAL_KEY',
       CHANOMA_ROOMS_PER_HOUR: '100000', CHANOMA_ROOMS_PER_IP_PER_DAY: '1000', CHANOMA_FAKE_NOW: '2026-11-05T03:00:00Z', CHANOMA_DB: '',
       CHANOMA_VAPID_PUBLIC: KEYS.publicKey, CHANOMA_VAPID_PRIVATE: KEYS.privateKey, CHANOMA_VAPID_SUBJECT: SUBJECT,
       CHANOMA_PUSH_TEST_ORIGIN: PUSH_ORIGIN,

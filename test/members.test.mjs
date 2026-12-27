@@ -32,7 +32,7 @@ async function startServer(env = {}) {
   const child = spawn('node', ['server.mjs'], {
     cwd: ROOT,
     env: {
-      ...process.env, PORT: String(port), CHANOMA_API_BASE: 'http://127.0.0.1:9', ANTHROPIC_API_KEY: 'FAKE_TEST_KEY_NOT_A_REAL_KEY',
+      ...process.env, CHANOMA_AI: '1', PORT: String(port), CHANOMA_API_BASE: 'http://127.0.0.1:9', ANTHROPIC_API_KEY: 'FAKE_TEST_KEY_NOT_A_REAL_KEY',
       CHANOMA_RATE_PER_MINUTE: '1000', CHANOMA_RATE_PER_DAY: '1000', CHANOMA_ROOMS_PER_IP_PER_DAY: '1000',
       CHANOMA_ROOM_WRITES_PER_MINUTE: '100000', CHANOMA_ROOM_READS_PER_MINUTE: '100000', ...env,
     },

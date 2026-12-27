@@ -13,6 +13,7 @@ import {
   cleanPosts, cleanPost, cleanDate, checkNews, checkPostWords, checkShelfProgram, isRoomCode, isDeviceHash, isDateKey,
   isInviteCode, isMemberId,
 } from './safe.js';
+import { makeHouseNews } from './house-news.mjs';
 import { iconPng } from './icon.mjs';
 import { openStore } from './store.mjs';
 import { openSupabaseStore } from './supabase-store.mjs';
@@ -29,6 +30,9 @@ const PORT = Number(process.env.PORT) || 8787;
 // 向いてしまうのを防ぐため）。テスト専用の名前 CHANOMA_API_BASE を指定したときだけ、差し替わる
 const API_BASE = process.env.CHANOMA_API_BASE || 'https://api.anthropic.com';
 const MODEL = 'claude-opus-5-5';
+// AI（Claude）で番組を作るか。CHANOMA_AI=1 のときだけ使う。ふだんは、費用のかからないアプリの決まった言葉で作る（house-news.mjs）。
+// API キーがあるだけでは使わない（キーを入れたままの置き場所で、知らないうちに料金がかからないように）
+const AI_ON = process.env.CHANOMA_AI === '1';
 const SYSTEM_PROMPT = await readFile(path.join(ROOT, 'prompt.txt'), 'utf8');
 
 // 配ってよいファイルだけを並べる。.env やサーバーのコードを URL から読まれないようにするため
@@ -65,7 +69,10 @@ const STATIC_FILES = {
 const STATIC_CACHE = new Map();
 for (const [urlPath, [file]] of Object.entries(STATIC_FILES)) {
   try {
-    STATIC_CACHE.set(urlPath, await readFile(path.join(ROOT, file)));
+    let body = await readFile(path.join(ROOT, file));
+    // AI を使うかどうかを画面に伝える。画面の説明（投稿の送り先など）を、実際の動きに合わせるため
+    if (AI_ON && file === 'index.html') body = Buffer.from(body.toString('utf8').replace('<html lang="ja">', '<html lang="ja" data-ai="1">'));
+    STATIC_CACHE.set(urlPath, body);
   } catch {
     // 読めないファイルは入れない（handleStatic が 404 を返す）
   }
@@ -299,6 +306,16 @@ function requireApiKey() {
   return apiKey;
 }
 
+// AI を使わずに番組を作る（通信なし、費用なし）
+function houseNews(data) {
+  const made = makeHouseNews(data.posts);
+  if (!made.ok) {
+    console.error(`[news] 決まった言葉の番組が、決まりに合いませんでした: ${maskFragments(made.reason)}`);
+    throw new PublicError(500, NOT_BUILT);
+  }
+  return made.news;
+}
+
 // 番組を作る。検査で弾いた番組は、決まった言い方の理由を添えて1回だけ作り直させる。
 // API のエラーや、Claude が断った・途中で終わったときは作り直さない（費用と時間を増やさないため）
 // signal は、画面側が途中でやめたときに Claude への問い合わせも止めるためのもの。
@@ -445,6 +462,10 @@ async function handleNews(req, res) {
   const input = await readJson(req);
   const data = cleanPosts(input);
   if (!data.ok) throw new PublicError(400, data.error);
+  if (!AI_ON) {
+    sendJson(res, 200, houseNews(data));
+    return;
+  }
   if (inFlight >= MAX_IN_FLIGHT) throw new PublicError(429, '番組の準備が混み合っています。少し待ってから、もう一度お試しください。');
   // キーの未設定は、回数の枠を数える前に断る。数えたあとに断ると、キーが無いまま送り続けただけで上限に届き、
   // 本当の原因（キーの未設定）が分からない 429 に変わってしまうため
@@ -947,9 +968,10 @@ async function makeRoomNews(req, code, res) {
     if (room.tries.day !== today) room.tries = { day: today, count: 0 };
     if (room.tries.count >= MAX_NEWS_TRIES_PER_ROOM_PER_DAY) throw new PublicError(429, NEWS_TRIES_USED);
     // 確かめる順番は /api/news と同じ。同時数 → キー → 回数。あとから来て同じ約束を待つ人は、枠を使わない
-    if (inFlight >= MAX_IN_FLIGHT) throw new PublicError(429, '番組の準備が混み合っています。少し待ってから、もう一度お試しください。');
-    const apiKey = requireApiKey();
-    if (!takeRateSlot()) throw new PublicError(429, RATE_LIMITED);
+    // AI を使わないときは費用がかからないので、同時数と全体の回数の枠は数えない
+    if (AI_ON && inFlight >= MAX_IN_FLIGHT) throw new PublicError(429, '番組の準備が混み合っています。少し待ってから、もう一度お試しください。');
+    const apiKey = AI_ON ? requireApiKey() : '';
+    if (AI_ON && !takeRateSlot()) throw new PublicError(429, RATE_LIMITED);
     // 全体の枠を取れた時点で、問い合わせを始めたことになる。成功でも失敗でも、この試行は数える
     room.tries.count++;
     saveRoom(room);
@@ -957,7 +979,7 @@ async function makeRoomNews(req, code, res) {
     inFlight++;
     gen.promise = (async () => {
       try {
-        const news = await askClaude(apiKey, data, gen.abort.signal);
+        const news = AI_ON ? await askClaude(apiKey, data, gen.abort.signal) : houseNews(data);
         const program = {
           news,
           posts: data.posts,
@@ -1336,5 +1358,6 @@ server.listen(PORT, HOST, () => {
     : `ちゃのま: http://${HOST}:${PORT}/ で待ち受けています`);
   // どこに送るかを、起動のたびに見えるようにする（撮影の前に、本物の API だと確かめられる）
   const isReal = API_BASE === 'https://api.anthropic.com';
-  console.log(isReal ? '送り先: 本物の Anthropic API' : `送り先: テスト用の接続先（${API_BASE}）。本物の API ではありません`);
+  if (!AI_ON) console.log('番組: アプリの決まった言葉で作ります（AI は使いません。使うときは CHANOMA_AI=1）');
+  else console.log(isReal ? '送り先: 本物の Anthropic API' : `送り先: テスト用の接続先（${API_BASE}）。本物の API ではありません`);
 });

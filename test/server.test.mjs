@@ -136,7 +136,7 @@ const fake = http.createServer((req, res) => {
 function startApp(env) {
   return collectOutput(spawn('node', ['server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ...env },
+    env: { ...process.env, CHANOMA_AI: '1', PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   }));
 }
@@ -539,7 +539,7 @@ for (const p of ['/fonts/', '/fonts/other.ttf', '/fonts/../server.mjs', '/fonts/
 async function startupBanner(env) {
   const child = spawn('node', ['server.mjs'], {
     cwd: ROOT,
-    env: { ...process.env, PORT: String(BANNER_PORT), ANTHROPIC_API_KEY: FAKE_KEY, CHANOMA_API_BASE: '', ANTHROPIC_BASE_URL: '', ...env },
+    env: { ...process.env, CHANOMA_AI: '1', PORT: String(BANNER_PORT), ANTHROPIC_API_KEY: FAKE_KEY, CHANOMA_API_BASE: '', ANTHROPIC_BASE_URL: '', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   let out = '';
@@ -567,6 +567,8 @@ const getBytes = (port, p, method = 'GET', body) =>
     req.on('error', (e) => resolve({ status: 0, headers: {}, body: Buffer.alloc(0), error: e.code }));
     req.end(body);
   });
+// AI を使う設定（CHANOMA_AI=1）では、index.html の <html> にだけ印が付く。それ以外は、ファイルと同じバイト列
+const served = (file) => (file === 'index.html' ? Buffer.from(readFileSync(ROOT + file, 'utf8').replace('<html lang="ja">', '<html lang="ja" data-ai="1">')) : readFileSync(ROOT + file));
 // 前と同じバイト列・Content-Type・Cache-Control で返る。2回取っても同じ
 for (const [p, file, type] of [
   ['/', 'index.html', 'text/html; charset=utf-8'], ['/app.js', 'app.js', 'text/javascript; charset=utf-8'], ['/sample.js', 'sample.js', 'text/javascript; charset=utf-8'],
@@ -576,7 +578,7 @@ for (const [p, file, type] of [
   const second = await getBytes(APP_PORT, p);
   const cache = type.startsWith('font/') ? 'public, max-age=86400' : 'no-store';
   check(`配る（読み込みは起動時の1回）: ${p} はファイルと同じバイト列・${type}・${cache}`,
-    first.status === 200 && first.body.equals(readFileSync(ROOT + file)) && first.headers['content-type'] === type && first.headers['cache-control'] === cache && first.headers['x-content-type-options'] === 'nosniff',
+    first.status === 200 && first.body.equals(served(file)) && first.headers['content-type'] === type && first.headers['cache-control'] === cache && first.headers['x-content-type-options'] === 'nosniff',
     `${first.status} ${first.headers['content-type']} ${first.headers['cache-control']} ${first.body.length}`);
   check(`配る（読み込みは起動時の1回）: ${p} を2回取っても同じ`, second.status === 200 && second.body.equals(first.body), `${second.status} ${second.body.length}`);
 }
@@ -587,7 +589,7 @@ cpSync(ROOT, copyDir, { recursive: true, filter: (src) => !/^(\..*|test)$/.test(
 rmSync(path.join(copyDir, 'fonts', 'LICENSE-ChanomaDot.txt'));
 const copied = collectOutput(spawn('node', ['server.mjs'], {
   cwd: copyDir,
-  env: { ...process.env, PORT: String(BANNER_PORT), ANTHROPIC_API_KEY: FAKE_KEY, CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, CHANOMA_STATIC_SEND_TIMEOUT_MS: '200' },
+  env: { ...process.env, CHANOMA_AI: '1', PORT: String(BANNER_PORT), ANTHROPIC_API_KEY: FAKE_KEY, CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, CHANOMA_STATIC_SEND_TIMEOUT_MS: '200' },
   stdio: ['ignore', 'pipe', 'pipe'],
 }));
 for (let i = 0; i < 100 && !copied.out.includes('待ち受けています') && copied.exitCode === null; i++) await wait(100);
@@ -658,7 +660,7 @@ const noKeyEnv = { ...process.env };
 delete noKeyEnv.ANTHROPIC_API_KEY;
 app = collectOutput(spawn('node', ['server.mjs'], {
   cwd: ROOT,
-  env: { ...noKeyEnv, PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, CHANOMA_RATE_PER_MINUTE: '3' },
+  env: { ...noKeyEnv, CHANOMA_AI: '1', PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, CHANOMA_RATE_PER_MINUTE: '3' },
   stdio: ['ignore', 'pipe', 'pipe'],
 }));
 await waitReady();

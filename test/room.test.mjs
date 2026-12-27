@@ -92,7 +92,7 @@ function startApp(env) {
   const child = spawn('node', ['server.mjs'], {
     cwd: ROOT,
     // 部屋の作成のサーバー全体の上限（1時間）は、ふつうのテストが何室作っても当たらないよう大きくしておく。上限そのものを確かめるテストだけが上書きする
-    env: { ...process.env, PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ANTHROPIC_API_KEY: FAKE_KEY, CHANOMA_ROOMS_PER_HOUR: '100000', ...env },
+    env: { ...process.env, CHANOMA_AI: '1', PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ANTHROPIC_API_KEY: FAKE_KEY, CHANOMA_ROOMS_PER_HOUR: '100000', ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
   });
   const app = { child, log: '' };

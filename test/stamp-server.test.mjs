@@ -61,7 +61,7 @@ before(async () => {
   const child = spawn('node', ['server.mjs'], {
     cwd: ROOT,
     env: {
-      ...process.env, PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ANTHROPIC_API_KEY: FAKE_KEY,
+      ...process.env, CHANOMA_AI: '1', PORT: String(APP_PORT), CHANOMA_API_BASE: `http://127.0.0.1:${FAKE_PORT}`, ANTHROPIC_API_KEY: FAKE_KEY,
       CHANOMA_RATE_PER_MINUTE: '1000', CHANOMA_RATE_PER_DAY: '1000', CHANOMA_ROOMS_PER_IP_PER_DAY: '1000', CHANOMA_ROOM_WRITES_PER_MINUTE: '100000', CHANOMA_ROOM_READS_PER_MINUTE: '100000',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
