@@ -28,7 +28,9 @@ const CONTROL_CHARS = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}\u3164\u115F\u1160\u2800\u034F]/
 // ただし、絵文字と絵文字をつなぐ U+200D（家族・料理人・白髪の人・虹の旗・白熊などの絵文字に使われる）だけは許す。
 // 前が絵文字（肌色や U+FE0F がついていてもよい）で、後ろも絵文字（髪の部品 U+1F9B0〜1F9B3 を含む）のときだけ。
 // 文字の間や、前後どちらかが絵文字でない U+200D は、今までどおり弾く
-const EMOJI_JOINER = /(?<=\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]?)\u200D(?=\p{Extended_Pictographic}|[\u{1F9B0}-\u{1F9B3}])/gu;
+// 前の確かめに後読み（?<=）は使わない。iOS 16.3 以前の Safari は後読みを読めず、画面全体が動かなくなるため
+const EMOJI_JOINER = /(\p{Extended_Pictographic}[\uFE0F\u{1F3FB}-\u{1F3FF}]?)\u200D(?=\p{Extended_Pictographic}|[\u{1F9B0}-\u{1F9B3}])/gu;
+const maskJoiners = (text) => text.replace(EMOJI_JOINER, '$1-');
 const MAX_STATE_CHARS = 64 * 1024;
 
 // 項目の検査に失敗したことを知らせる例外。message は画面に出してよい文だけにする
@@ -41,7 +43,7 @@ const fail = (message) => {
 // 数え方は、打ったままの文字列を Array.from で1字ずつに分けた番目（絵文字は1字、つなぎの U+200D も1字に数える）。
 // 絵文字をつなぐ U+200D は、検査に当てる写しの上でだけ、同じ長さの別の字に置き換える（元の文字列は変えない。数もずれない）
 function invisibleAt(value) {
-  const probe = value.replace(EMOJI_JOINER, '-');
+  const probe = maskJoiners(value);
   return Array.from(probe).findIndex((ch) => CONTROL_CHARS.test(ch)) + 1;
 }
 
@@ -381,7 +383,7 @@ function bannedWordProblem(g, f) {
 function wordProblem(s, ctx) {
   // 絵文字をつなぐ U+200D は、見えない文字に数えない（投稿の名前に使えるつないだ絵文字を、司会が名前のまま呼べるように）。
   // 絵文字そのものは、このあとの記号の検査が弾く（投稿の名前の中にあるものだけ通る）。文字の間の U+200D などは、今までどおり弾く
-  if (INVISIBLE.test(s.replace(EMOJI_JOINER, '-'))) return '見えない文字や改行が混ざっている';
+  if (INVISIBLE.test(maskJoiners(s))) return '見えない文字や改行が混ざっている';
   const n = norm(s);
   const f = fold(s);
   // 区切りの記号や結合文字を除いた形。禁止語の検査はこちらに当てる

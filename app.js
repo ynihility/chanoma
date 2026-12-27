@@ -4,7 +4,7 @@ import {
   STORAGE_KEY, MAX_POSTS, TODAY_TOPICS, NEXT_TOPICS, WISH_DATE_TOPIC, HEADLINES, ANIMALS, STAMPS,
   DEFAULT_ROLES, cleanPosts, cleanPost, cleanDate, cleanRoles, checkNews, checkPostWords, reasonFact, loadState, serializeState,
 } from './safe.js';
-import { createRoomClient, parseInvite, parseJoin, parsePasted, hasInvite, SYNC_MS } from './room.js';
+import { createRoomClient, parseInvite, parseJoin, parsePasted, hasInvite, inviteLink, timeoutSignal, SYNC_MS } from './room.js';
 import { play, setMuted, hostBlips, stopBlips, SOUND_KEY, loadMuted } from './sound.js';
 import { voiceSupported, listen } from './voice.js';
 import { spriteCanvas } from './pixel.js';
@@ -1478,7 +1478,7 @@ async function goEvening() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
       // 画面が番組を待つのは最大100秒。server.mjs の CLIENT_WAIT_MS と同じ長さで、サーバーは作り直しもこの中に収める
-      signal: AbortSignal.timeout(100_000),
+      signal: timeoutSignal(100_000),
     });
     const data = await res.json().catch(() => null);
     if (!res.ok) {
@@ -1529,6 +1529,8 @@ let roomCount = 0;
 let roomStatus = 'ok';
 // 「部屋に入る」の入力欄を開いているか
 let joinOpen = false;
+// 「新しく部屋を作る」を1回押して、確かめの文を出したか
+let createAsked = false;
 // 「参加している端末」の一覧を開いているか
 let membersOpen = false;
 // 通知（Web Push）。安全な接続（https か localhost）で、ブラウザが通知と Service Worker に対応しているときだけ使う。
@@ -1620,6 +1622,11 @@ const bannedMessage = (reason) => `この言葉は使えません。${typeof rea
 // 投稿を部屋に送る。圏外などで送れなかったときは、端末に持って、つながったら送る
 async function submitRoomPost(post, opts = {}) {
   if (sending) return;
+  // 別の画面で部屋が変わっていたら、送らずに知らせる（見ていた部屋と違う家族に、ことばを送らないため）
+  if (followOtherScreen()) {
+    say('別の画面で、部屋が変わりました。部屋を確かめてから、もう一度おくってください。');
+    return;
+  }
   const button = opts.button ?? $('send');
   const clean = cleanPost(post);
   if (!clean.ok) {
@@ -1702,6 +1709,7 @@ async function removeRoomPost(p) {
 
 // 部屋とそろえる（新しい投稿を取り、まだ送れていない投稿を送り、番組のようすを知る）
 async function syncRoom() {
+  if (followOtherScreen()) return;
   if (!roomOn() || rc.isLost()) return;
   const r = await rc.sync();
   if (!roomOn()) return;
@@ -1762,12 +1770,38 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') syncRoom();
 });
 
+// 同じブラウザの別の画面で、部屋に入った・出た・移ったとき、この画面も同じ部屋にする。変わったら true
+function followOtherScreen() {
+  if (!rc.refresh()) return false;
+  onRoomChanged();
+  roomSay(roomOn() ? '別の画面で部屋が変わったので、この画面も同じ部屋にしました。' : '別の画面で部屋を出たので、この画面も出ました。');
+  return true;
+}
+// storage は、同じブラウザの「別の」画面が保存を書き換えたときだけ届く
+window.addEventListener('storage', (e) => {
+  followOtherScreen();
+  if (e.key !== STORAGE_KEY) return;
+  // 投稿の控えも読み直す（古い一覧で上書きして、別の画面で書いた投稿を消さないため）
+  const saved = loadState(e.newValue);
+  if (!saved) return;
+  dropUndo();
+  state = saved;
+  if (!roles().includes(role)) role = roles()[0];
+  renderRoles();
+  renderPosts();
+});
+// 「戻る」で、眠っていた画面がそのまま戻ったとき。眠っているあいだの storage は届かない
+window.addEventListener('pageshow', (e) => {
+  if (e.persisted) syncRoom();
+});
+
 // 部屋に入った・作った・出たあとに、画面を合わせて、そろえ直す
 function onRoomChanged() {
   ready = null;
   roomCount = 0;
   roomStatus = 'ok';
   joinOpen = false;
+  createAsked = false;
   membersOpen = false;
   roomSay('');
   renderRoom();
@@ -1776,6 +1810,8 @@ function onRoomChanged() {
 }
 
 const JOIN_ASK = 'この部屋に入りますか？\nこの部屋のことばは、ちゃのまのサーバーと Claude に送られます。投稿は翌朝に部屋から消えます。番組になった分は、投稿の文ごと、部屋が使われるあいだ残ります。';
+// リンクから開いたときだけ添える。同じ機械でも、ブラウザやホーム画面のアプリが違うと、別の端末になるため
+const LINK_ASK = '\n\nいつもは別のブラウザや、ホーム画面の「ちゃのま」で使っている人は、キャンセルを押し、いつもの画面の「部屋に入る」に招待の文を貼ってください。';
 const SWITCH_ASK = 'この部屋に入りますか？（いまの部屋の投稿と本棚は、この端末に残ります）';
 
 // 置き場所が止まっていると、部屋を作る・入るのに 1 分ほどかかる。ネットの不具合と取り違えないよう、待つ文に添える
@@ -1791,31 +1827,36 @@ function carryIfLost() {
 function requeueCarry(carry) {
   return carry.length > 0 ? (rc.requeue(carry).count ?? 0) : 0;
 }
-const carryNote = (n) => (n > 0 ? `きょうの投稿 ${n} 件を、新しい部屋に送り直します。` : '');
+const carryNote = (n) => (n > 0 ? `きょうの投稿 ${n} 件を、新しい部屋に送り直します。` : '')
+  + (rc.isSaved() ? '' : 'この画面では保存ができないので、閉じると部屋を忘れます。ふつうのウィンドウか、いつものブラウザで開いてください。');
+// 部屋を移ると、前の部屋の知らせは止まる。黙って止まったままにならないよう、入れ直しを案内する
+const pushNote = (had) => (had ? '前の部屋の知らせは止まりました。この部屋でも受けるときは、「番組ができたら知らせる」を押してください。' : '');
 
 // コードの部屋に入る。ask が true のときは、確かめてから入る（確かめる前は、何も送らない）
 async function joinRoom(code, ask) {
   if (code === rc.code()) return { ok: true, same: true };
   if (ask && !confirm(rc.inRoom() ? SWITCH_ASK : JOIN_ASK)) return { ok: false, cancelled: true };
   const carry = carryIfLost();
+  const had = pushOn;
   roomSay(`部屋に入っています…${WAKE_NOTE}`);
   const r = await rc.enter(code);
   if (!r.ok) return r;
   const carried = requeueCarry(carry);
   onRoomChanged();
-  return { ...r, carried };
+  return { ...r, carried, had };
 }
 
 // 招待のコードで部屋に入る。ask が true のときは、確かめてから入る
-async function joinInvite(invite, ask) {
-  if (ask && !confirm(rc.inRoom() ? SWITCH_ASK : JOIN_ASK)) return { ok: false, cancelled: true };
+async function joinInvite(invite, ask, byLink = false) {
+  if (ask && !confirm((rc.inRoom() ? SWITCH_ASK : JOIN_ASK) + (byLink ? LINK_ASK : ''))) return { ok: false, cancelled: true };
   const carry = carryIfLost();
+  const had = pushOn;
   roomSay(`部屋に入っています…${WAKE_NOTE}`);
   const r = await rc.join(invite);
   if (!r.ok || r.same) return r;
   const carried = requeueCarry(carry);
   onRoomChanged();
-  return { ...r, carried };
+  return { ...r, carried, had };
 }
 
 // 招待リンク（#i=招待のコード。前の形は #r=部屋のコード）で開いたとき。確かめてから入り、入ったあとは URL から消す
@@ -1838,9 +1879,18 @@ async function handleInvite() {
       roomSay(reason);
       return;
     }
-    const r = await joinInvite(invite, true);
-    if (r.ok) roomSay(r.same ? 'いま入っている部屋です。' : `部屋に入りました。${carryNote(r.carried)}`);
-    else if (!r.cancelled) roomSay(r.error);
+    const r = await joinInvite(invite, true, true);
+    if (r.ok) roomSay(r.same ? 'いま入っている部屋です。' : `部屋に入りました。${carryNote(r.carried)}${pushNote(r.had)}`);
+    else if (r.notFound) roomSay(r.error);
+    else {
+      // やめたとき（確かめの画面を出せないアプリでは、すぐここに来る）と、つながらなかったときは、あとで入れるよう欄に残す
+      $('room-code').value = inviteLink(location.origin, invite);
+      joinOpen = true;
+      renderRoom();
+      roomSay(r.cancelled
+        ? 'まだ部屋に入っていません。この画面で入るときは、下の「入る」を押してください。'
+        : `${r.error} 下の「入る」を押すと、もう一度ためせます。`);
+    }
     return;
   }
   if (!code) {
@@ -1854,7 +1904,7 @@ async function handleInvite() {
   }
   const r = await joinRoom(code, true);
   if (r.ok) {
-    if (!r.same) roomSay(`部屋に入りました。${carryNote(r.carried)}`);
+    if (!r.same) roomSay(`部屋に入りました。${carryNote(r.carried)}${pushNote(r.had)}`);
     return;
   }
   // 部屋が無い（404）ときは、やり直しても入れない。それ以外は、URL からコードを消したあとでも、あとで入れるよう、コード欄に残す
@@ -1992,6 +2042,7 @@ $('room-join-open').addEventListener('click', () => {
     return;
   }
   joinOpen = !joinOpen;
+  createAsked = false;
   roomSay('');
   renderRoom();
   if (joinOpen) $('room-code').focus();
@@ -2021,7 +2072,7 @@ async function enterByCode() {
     const r = invite ? await joinInvite(invite, rc.inRoom()) : await joinRoom(code, rc.inRoom());
     if (r.ok) {
       $('room-code').value = '';
-      roomSay(r.same ? 'いま入っている部屋です。' : `部屋に入りました。${carryNote(r.carried)}`);
+      roomSay(r.same ? 'いま入っている部屋です。' : `部屋に入りました。${carryNote(r.carried)}${pushNote(r.had)}`);
     } else if (!r.cancelled) {
       popEl($('room-code'), 'shake');
       play('error');
@@ -2039,6 +2090,13 @@ $('room-code').addEventListener('keydown', (e) => {
 $('room-create').addEventListener('click', async () => {
   if (joining) return;
   if (rc.inRoom() && !confirm('新しい部屋を作って、そちらに移ります。いまの部屋の投稿と本棚は、この端末に残ります。よろしいですか？')) return;
+  // はじめての画面では、招待で入るつもりの人が押して、家族と別々の部屋になりやすいので、1回目は確かめるだけにする
+  if (!rc.inRoom() && !createAsked) {
+    createAsked = true;
+    play('tap');
+    roomSay('家族の部屋がもうあるときは、作らずに、招待のリンクを上の欄に貼って「入る」を押してください。作ると、家族とは別々の部屋になります。はじめて作るときは、もう一度「新しく部屋を作る」を押してください。');
+    return;
+  }
   joining = true;
   try {
     play('tap');
@@ -2181,6 +2239,20 @@ async function refreshPush() {
   // 端末の設定で通知を止められていたら、受けていないものとして出す（押せば、もう一度許可を聞ける）
   pushOn = r.on && Notification.permission === 'granted';
   renderRoom();
+  if (!pushOn) return;
+  // ブラウザは、通知の送り先を黙って替えたり、消したりすることがある。画面では「受けている」のに届かない、を防ぐため、
+  // 送り先が残っていればサーバーに置き直し、なければ、受けていないものとして出す
+  try {
+    const sub = await (await swReady()).pushManager.getSubscription();
+    if (rc.code() !== code || !pushOn) return;
+    if (sub) await rc.pushOn(sub.endpoint);
+    else {
+      pushOn = false;
+      renderRoom();
+    }
+  } catch {
+    // 確かめられなければ、そのままにする
+  }
 }
 
 // base64url の公開鍵を、購読に渡すバイト列にする

@@ -8,7 +8,7 @@ import {
   DEVICE_KEY, ROOM_KEY, SHELF_KEY, PUSH_STOP_KEY, SHELF_MAX_ITEMS, SHELF_MAX_BYTES,
   parseInvite, parseJoin, parsePasted, hasInvite, inviteLink, shiftDate, datesToOffer, datesToFetch, chunk, fitShelf,
   normalizeShelfItem, programForOffer, loadShelf, loadRoomRecord, checkRoomProgram,
-  loadDeviceKey, hashDeviceKey, createRoomClient, deviceDay,
+  loadDeviceKey, hashDeviceKey, createRoomClient, deviceDay, timeoutSignal,
 } from '../room.js';
 import { isDeviceHash } from '../safe.js';
 import { SAMPLE_POSTS, SAMPLE_NEWS } from '../sample.js';
@@ -94,7 +94,10 @@ test('招待リンク: #r= が付いているかは、形が正しくなくて�
 
 test('招待リンク: origin + /#i= + 招待のコード（部屋のコードは入れない）', () => {
   const INVITE = 'C'.repeat(26);
-  assert.equal(inviteLink('https://chanoma.example', INVITE), `https://chanoma.example/#i=${INVITE}`);
+  const link = inviteLink('https://chanoma.example', INVITE);
+  assert.equal(link, `https://chanoma.example/?openExternalBrowser=1#i=${INVITE}`);
+  assert.equal(parseJoin(new URL(link).hash), INVITE);
+  assert.deepEqual(parsePasted(link), { invite: INVITE });
 });
 
 test('招待リンク: #i= の招待のコード（26字）を読む。部屋のコード（22字）や壊れた形は空。#i= も「招待あり」と分かる', () => {
@@ -116,6 +119,72 @@ test('貼られた文字: 招待の文をまるごと貼っても、改行が消
   assert.deepEqual(parsePasted('abc'), { code: 'abc' });
   // リンクが抜けた文や、コードの付いていないリンクは、打ち間違いと分けて知らせる
   for (const none of [text, 'https://chanoma.example', 'https://chanoma.example/#i=短い']) assert.deepEqual(parsePasted(none), { noLink: true }, none);
+});
+
+// 画面の部品のうち、同じ保存を2つの画面で使ったときの動き。通信は、いつも「届いた」と答える
+function twoScreens() {
+  const storage = memoryStorage();
+  storage.setItem(ROOM_KEY, JSON.stringify({ v: 1, code: CODE, sent: [], pending: [], lastDay: '', days: {} }));
+  const calls = [];
+  const fetch = async (url, init) => {
+    calls.push(`${init.method} ${url}`);
+    const body = url.endsWith('/join') ? { code: OTHER } : { day: TODAY, now: 1, posts: [], ids: [], dates: [], program: null };
+    return { status: 200, json: async () => body };
+  };
+  const make = () => createRoomClient({ storage, fetch, origin: 'https://chanoma.example', randomValues: countingRandom, now: () => 1 });
+  return { storage, calls, a: make(), b: make() };
+}
+test('2つの画面: 片方が別の部屋に入ったら、もう片方も移り、古い部屋の記録で上書きしない', async () => {
+  const { storage, a, b } = twoScreens();
+  assert.equal((await b.join('C'.repeat(26))).ok, true);
+  assert.equal(a.code(), CODE);
+  assert.equal(a.refresh(), true);
+  assert.equal(a.code(), OTHER);
+  await a.sync();
+  assert.equal(JSON.parse(storage.getItem(ROOM_KEY)).code, OTHER);
+  assert.equal(a.refresh(), false);
+  b.leave();
+  assert.equal(a.refresh(), true);
+  assert.equal(a.inRoom(), false);
+});
+test('2つの画面: 同じ部屋なら、もう片方の未送信の投稿を取り込んで送る（消さない）', async () => {
+  const { storage, calls, a } = twoScreens();
+  const post = { id: 'p1', who: 'まご', topic: 'ごはん', headline: 'おいしかった', text: 'カレー' };
+  storage.setItem(ROOM_KEY, JSON.stringify({ v: 1, code: CODE, sent: [], pending: [post], lastDay: '', days: {} }));
+  assert.equal(a.refresh(), false);
+  assert.equal(a.pendingCount(), 1);
+  await a.sync();
+  assert.ok(calls.includes(`POST /api/room/${CODE}/posts`));
+  assert.equal(a.pendingCount(), 0);
+});
+test('保存できない画面では、保存を読み直さず、部屋に入ったまま動く。保存できていないと分かる', async () => {
+  const fetch = async () => ({ status: 200, json: async () => ({ code: OTHER }) });
+  const c = createRoomClient({ storage: memoryStorage({ fail: true }), fetch, origin: 'https://chanoma.example', randomValues: countingRandom });
+  assert.equal(c.isSaved(), true);
+  await c.join('C'.repeat(26));
+  assert.equal(c.refresh(), false);
+  assert.equal(c.code(), OTHER);
+  assert.equal(c.isSaved(), false);
+});
+test('古いブラウザ: AbortSignal.timeout がなくても、時間がたつと通信をやめる', async () => {
+  const original = AbortSignal.timeout;
+  AbortSignal.timeout = undefined;
+  try {
+    const signal = timeoutSignal(10);
+    assert.equal(signal.aborted, false);
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(signal.aborted, true);
+  } finally {
+    AbortSignal.timeout = original;
+  }
+});
+test('古いブラウザ: 画面のファイルに、iOS 16.3 以前の Safari が読めない後読みを使わない', async () => {
+  const { readdir, readFile } = await import('node:fs/promises');
+  const root = new URL('..', import.meta.url);
+  for (const f of (await readdir(root)).filter((n) => n.endsWith('.js'))) {
+    const code = (await readFile(new URL(f, root), 'utf8')).replace(/^\s*\/\/.*$/gm, '');
+    assert.doesNotMatch(code, /\(\?<[=!]/, f);
+  }
 });
 
 test('日付: shiftDate は端末の時計を使わず、月またぎ・年またぎも数える', () => {
@@ -1318,7 +1387,7 @@ test('招待を作る: 201 なら #i= のリンク。403 なら取り消され�
   const server = fakeServer(({ path }) => (path.endsWith('/invites') ? (status === 201 ? { status, body: { invite: INVITE, expiresAt: 5 } } : { status, body: { error: 'x' } }) : okSync()));
   const { client } = newClient(server);
   await client.enter(CODE);
-  assert.deepEqual(await client.invite(), { ok: true, url: `https://chanoma.example/#i=${INVITE}`, expiresAt: 5 });
+  assert.deepEqual(await client.invite(), { ok: true, url: `https://chanoma.example/?openExternalBrowser=1#i=${INVITE}`, expiresAt: 5 });
   status = 403;
   assert.equal((await client.invite()).ok, false);
   assert.equal(client.isRemoved(), true);

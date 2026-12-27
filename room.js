@@ -65,7 +65,17 @@ export function parsePasted(text) {
   return /[^\x21-\x7e]|:\/\//.test(typed) ? { noLink: true } : { code: typed };
 }
 // 家族に送る招待リンク。部屋のコードではなく、24時間で使えなくなる招待のコードを入れる
-export const inviteLink = (origin, invite) => `${origin}/#i=${invite}`;
+// openExternalBrowser=1 は LINE の決まりで、LINE の中の画面ではなく、いつものブラウザで開かせる印
+// （LINE の中の画面は保存が別で、通知も使えないため）。ほかのアプリでは、何も起きない
+export const inviteLink = (origin, invite) => `${origin}/?openExternalBrowser=1#i=${invite}`;
+
+// ms たったら通信をやめる合図。AbortSignal.timeout がない古いブラウザ（iOS 15 など）では、同じ働きのものを作る
+export function timeoutSignal(ms) {
+  if (typeof AbortSignal.timeout === 'function') return AbortSignal.timeout(ms);
+  const c = new AbortController();
+  setTimeout(() => c.abort(), ms);
+  return c.signal;
+}
 
 // この端末の時計での「きょう」の日付。サーバーと同じく、日本時間から4時間引いた日付（朝4時に日が替わる）。
 // サーバーの日付の代わりではない。同じ端末の時計どうしで「その投稿はきょうのものか」を比べるためだけに使う
@@ -268,7 +278,11 @@ export function createRoomClient(env = {}) {
   }
 
   // 入っている部屋。{ code, sent: [投稿のID], pending: [未送信の投稿], lastDay }。入っていなければ null
-  let rec = loadRoomRecord(read(ROOM_KEY));
+  // roomRaw は、この画面が最後に読み書きした保存の中身。いまの保存と違えば、同じブラウザの別の画面が書き換えている
+  let roomRaw = read(ROOM_KEY);
+  let rec = loadRoomRecord(roomRaw);
+  // 保存に失敗したことがあるか（そのときは、この画面の中身だけが頼りなので、保存を読み直さない）
+  let unsavable = false;
   // 部屋のあちこちの状態（画面を開いているあいだだけ持つ）
   let today = '';
   let serverDates = [];
@@ -286,12 +300,34 @@ export function createRoomClient(env = {}) {
   function persist() {
     if (!rec) {
       forget(ROOM_KEY);
+      roomRaw = null;
       return;
     }
     // 控えは、いま残っている投稿（送った・未送信）の分だけにする
     const known = new Set([...rec.sent, ...rec.pending.map((p) => p.id)]);
     for (const id of Object.keys(rec.days)) if (!known.has(id)) delete rec.days[id];
-    write(ROOM_KEY, JSON.stringify({ v: 1, code: rec.code, sent: rec.sent, pending: rec.pending, lastDay: rec.lastDay, days: rec.days }));
+    const raw = JSON.stringify({ v: 1, code: rec.code, sent: rec.sent, pending: rec.pending, lastDay: rec.lastDay, days: rec.days });
+    if (write(ROOM_KEY, raw)) roomRaw = raw;
+    else unsavable = true;
+  }
+  // 同じブラウザの別の画面（タブや、ホーム画面のアプリ）が、部屋の記録を書き換えていたら取り込む。部屋が変わったら true。
+  // 取り込まずに保存すると、古い画面が、出たはずの部屋の記録で上書きし、送る前の投稿も消してしまうため
+  function refresh() {
+    if (unsavable) return false;
+    const raw = read(ROOM_KEY);
+    if (raw === roomRaw) return false;
+    roomRaw = raw;
+    shelfItems = null;
+    const next = loadRoomRecord(raw);
+    if ((next?.code ?? '') === (rec?.code ?? '')) {
+      // lastDay は取り込まない（この画面が、日が変わったときの片づけをまだしていないことがあるため）
+      if (rec) Object.assign(rec, { sent: next.sent, pending: next.pending, days: next.days });
+      return false;
+    }
+    rec = next;
+    carryDays = newDays();
+    resetRoomState();
+    return true;
   }
   function resetRoomState() {
     removed = false;
@@ -395,7 +431,7 @@ export function createRoomClient(env = {}) {
         method,
         headers: { ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}), 'X-Chanoma-Device': device, ...headers },
         body: body !== undefined ? JSON.stringify(body) : undefined,
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: timeoutSignal(timeoutMs),
       });
       const data = await res.json().catch(() => null);
       return { status: res.status, data };
@@ -420,7 +456,7 @@ export function createRoomClient(env = {}) {
   };
   const shelf = () => (rec ? allShelf().filter((i) => i.room === rec.code) : []);
   function saveShelf() {
-    write(SHELF_KEY, JSON.stringify({ v: 1, items: shelfItems }));
+    if (!write(SHELF_KEY, JSON.stringify({ v: 1, items: shelfItems }))) unsavable = true;
   }
   // 同じ部屋の同じ日付があれば置き換える（別の部屋の同じ日付は、そのまま残す）。上限を超えた古いものは捨てる
   function addToShelf(item) {
@@ -484,7 +520,8 @@ export function createRoomClient(env = {}) {
       const post = rec.pending[0];
       const result = await sendPost(post);
       if (result.kind === 'retry') break;
-      rec.pending = rec.pending.slice(1);
+      // 送っているあいだに、別の画面の分を取り込んで並びが変わることがあるので、番目ではなく ID で外す
+      rec.pending = rec.pending.filter((p) => p.id !== post.id);
       if (result.kind === 'sent') rememberSent(post.id);
       else dropped.push({ id: post.id, error: result.error });
       persist();
@@ -497,6 +534,9 @@ export function createRoomClient(env = {}) {
     // 部屋を使えない理由（使えるなら空）
     unsupported,
     code: () => rec?.code ?? '',
+    refresh,
+    // 部屋の記録を、この端末に保存できているか（できなければ、閉じると部屋を忘れる）
+    isSaved: () => rec === null || read(ROOM_KEY) !== null,
     inRoom: () => rec !== null,
     isLost: () => lost,
     // 部屋から外された（lost のうち、部屋はあるが、この端末が取り消された）

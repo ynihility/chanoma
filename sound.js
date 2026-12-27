@@ -16,7 +16,8 @@ function context() {
   if (muted) return null;
   try {
     ctx ??= new (window.AudioContext || window.webkitAudioContext)();
-    if (ctx.state === 'suspended') ctx.resume();
+    // iPhone では、電話などで止められると 'interrupted' になる。止まっていれば、どちらでも動かし直す
+    if (ctx.state === 'suspended' || ctx.state === 'interrupted') ctx.resume()?.catch?.(() => {});
     return ctx;
   } catch {
     return null;
