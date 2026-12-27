@@ -12,12 +12,14 @@ Watch the Japanese demo video (2 min 42 s): https://youtu.be/zhEXemxioEQ
 
 Live app (no login): https://chanoma-ynihility.onrender.com — it runs on a free host, so the first visit can take about 60 seconds to wake up. On this public server, programs are made inside a room: press 「部屋に入る」 then 「新しく部屋を作る」 first.
 
+The how-to, supported devices, privacy policy, terms and contact are at `/about` (`about.html`, in Japanese). If you host your own copy, change the operator, the contact, the services that hold the data, and `og:url` / `og:image` in `index.html` to your own.
+
 ## Rooms: one show, on everyone's own device
 
 A family connects through a **room**. Everyone opens the same room on their own phone or PC, posts there, and watches the same program at 7 p.m.
 
 - **Create.** Press "部屋に入る (join a room)", then "新しく部屋を作る (create a new room)". The server makes the room code: 22 random letters and digits (about 131 bits). Only the device that created the room and devices that joined through an invite can read the room or post to it. One IP address can create 5 rooms a day.
-- **Invite link.** Once you are in a room, "家族に送る (send to family)" makes a new invite and opens the phone's share sheet (or copies the link). The link looks like `https://<your-host>/#i=<invite code>` (26 random letters and digits). It works for 24 hours, and several family members can use the same link in that time. Send it to your family by chat. If someone opens a link for a different room, the app asks before switching, and keeps the old room's posts and shelf on that device. Older `#r=<room code>` links no longer let a new device in.
+- **Invite link.** Once you are in a room, "家族に送る (send to family)" makes a new invite and opens the phone's share sheet (or copies the link). The link looks like `https://<your-host>/?openExternalBrowser=1#i=<invite code>` (26 random letters and digits). It works for 24 hours, and several family members can use the same link in that time. Send it to your family by chat. If someone opens a link for a different room, the app asks before switching, and keeps the old room's posts and shelf on that device. Older `#r=<room code>` links no longer let a new device in.
 - **Devices in the room.** "参加している端末 (devices in the room)" lists the devices (up to 20), each shown by the name it last used in a post. The device that created the room can remove another device: that device can no longer read or post, and unused invites stop working too. It can also make a new room code: the old code and unused invites stop working at once, and the devices still in the room move to the new code at their next sync.
 - **Notification.** "番組ができたら知らせる (tell me when the program is ready)" turns on one notification a day, 「今夜の番組ができました」, sent when the room's program is made. The device that asked for the program gets none. The browser asks for permission only when you press that button. On an iPhone this works only after the app is added to the Home Screen. The server needs the notification keys (see below); without them the button does not appear.
 - **Add to the Home Screen.** The app can be installed from the browser (it is a PWA). The screen then opens without a network, but posts and programs still need one.
@@ -149,7 +151,7 @@ These are known and not fixed. They are listed so that you can decide whether Ch
 - **Anyone in the room can post under any name.** Only invited devices can post, but the family's own way of calling each other is free text, so the app cannot tell who is who. Send invites only to your family.
 - **The program is fixed when someone presses the button.** If someone presses "make it 7 p.m." in the morning, that day's program is made from the posts so far. The screen shows "today's program is already made". Later posts go below the TV.
 - **The invite link stays in history.** The link remains in chat history (such as LINE) and in the browser history. It stops working after 24 hours, but until then anyone who gets it can join. If a link went somewhere it should not, make a new room code (this stops every unused invite) and remove any device you do not know.
-- **Open it in the same browser.** Saved data (room, device key, shelf) belongs to one browser on one device. The in-app browser of a chat app and Safari or Chrome may keep separate saves, so the same person may look like a new device. Always open the link in the browser you normally use.
+- **Open it in the same browser.** Saved data (room, device key, shelf) belongs to one browser on one device. The in-app browser of a chat app and Safari or Chrome may keep separate saves, so the same person may look like a new device. Always open the link in the browser you normally use. The link asks LINE to open your normal browser. An app on the home screen (iPhone) is also separate from Safari: copy the invite and paste it into the app.
 - **A program can disappear.** If every device has deleted it and the server has forgotten the room, it is gone.
 - **Returned programs cannot be verified.** A program that comes back through the shelf is checked by the same rules, but it has no signature, so it cannot be told apart from one that a room member rebuilt. It is marked "returned from a device".
 - **The first person to choose sets the "next meeting" values.** In the "つぎに会う日" corner, the first value chosen is shown.
@@ -210,12 +212,14 @@ No read receipts, no nagging, no rankings, nothing public, and no health or lone
 
 動いているアプリ（ログイン不要）: https://chanoma-ynihility.onrender.com 。無料のサーバーなので、初回は起きるまで約60秒かかります。この公開サーバーでは番組は部屋の中で作るので、先に「部屋に入る」→「新しく部屋を作る」を押してください。
 
+使い方、使える端末、プライバシーポリシー、利用のきまり、問い合わせ先は、アプリの `/about`（`about.html`）にあります。自分で公開するときは、運営者、連絡先、預ける先、`index.html` の `og:url` と `og:image` を、自分のものに書き換えてください。
+
 ## 部屋：それぞれの端末で、同じ番組を見る
 
 家族は「部屋」でつながります。みんなが、自分のスマホやパソコンで同じ部屋を開き、そこに投稿し、夜7時に同じ番組を見ます。
 
 - **作る。** 「部屋に入る」を押し、「新しく部屋を作る」で作ります。部屋のコードはサーバーが作る、英数字22字の乱数（約131ビット）です。部屋を読んだり投稿したりできるのは、部屋を作った端末と、招待で入った端末だけです。1つの IP アドレスから作れる部屋は、1日5つまでです。
-- **招待リンク。** 部屋に入ると出てくる「家族に送る」を押すと、新しい招待を作って、スマホの共有画面が開きます（なければ、リンクをコピーします）。リンクは `https://<置き場所>/#i=<招待のコード>`（英数字26字の乱数）の形です。使えるのは24時間で、そのあいだなら、家族の何人でも同じリンクで入れます。LINE などで家族に送ってください。別の部屋のリンクを開いたときは、切り替える前に確かめます。いまの部屋の投稿と本棚は、その端末に残ります。前の形の `#r=<部屋のコード>` のリンクでは、新しい端末は入れません。
+- **招待リンク。** 部屋に入ると出てくる「家族に送る」を押すと、新しい招待を作って、スマホの共有画面が開きます（なければ、リンクをコピーします）。リンクは `https://<置き場所>/?openExternalBrowser=1#i=<招待のコード>`（英数字26字の乱数）の形です。使えるのは24時間で、そのあいだなら、家族の何人でも同じリンクで入れます。LINE などで家族に送ってください。別の部屋のリンクを開いたときは、切り替える前に確かめます。いまの部屋の投稿と本棚は、その端末に残ります。前の形の `#r=<部屋のコード>` のリンクでは、新しい端末は入れません。
 - **参加している端末。** 「参加している端末」で、部屋の端末（20台まで）を、それぞれが最後に投稿したときのよびかたで見られます。部屋を作った端末は、ほかの端末を取り消せます。取り消した端末は、もう読むことも投稿することもできず、まだ使われていない招待も使えなくなります。部屋のコードを作り直すこともできます。古いコードとまだ使われていない招待はすぐに使えなくなり、部屋に残っている端末は、次の同期で新しいコードに移ります。
 - **通知。** 「番組ができたら知らせる」を押すと、部屋の番組ができたときに「今夜の番組ができました」という通知が1日1回届きます。番組を頼んだ端末には送りません。通知の許可は、このボタンを押したときだけ聞きます。iPhone では、ホーム画面に追加したあとだけ使えます。サーバーに通知の鍵が要ります（下の表）。鍵がないときは、ボタンは出ません。
 - **ホーム画面に追加。** ブラウザからアプリとして追加できます（PWA）。電波がなくても画面は開きますが、投稿と番組には通信が要ります。
@@ -347,7 +351,7 @@ Node.js 20.19 以上が必要です（`AbortSignal.any` を使うため。確認
 - **部屋の人は、どの名前でも投稿できます。** 投稿できるのは招待で入った端末だけですが、家族のよびかたは自由な文字なので、アプリでは、だれが書いたかを見分けられません。招待は家族だけに送ってください。
 - **ボタンを押した時点で、番組が決まります。** 朝に「夜7時にする」を押すと、その時点までの投稿でその日の番組ができます。画面には「きょうの番組はもうできています」と出ます。あとの投稿は、テレビの下に並びます。
 - **招待リンクは履歴に残ります。** リンクは、LINE などのトーク履歴と、ブラウザの履歴に残ります。24時間で使えなくなりますが、それまでは、リンクを手にした人はだれでも入れます。送るべきでない所へ届いたときは、部屋のコードを作り直し（まだ使われていない招待がすべて止まります）、知らない端末を取り消してください。
-- **同じブラウザで開いてください。** 部屋・端末の鍵・本棚は、1つの端末の1つのブラウザに保存されます。アプリの中のブラウザ（LINE など）と Safari・Chrome では、保存が別になることがあり、同じ人が新しい端末に見えることがあります。いつも使うブラウザでリンクを開いてください。
+- **同じブラウザで開いてください。** 部屋・端末の鍵・本棚は、1つの端末の1つのブラウザに保存されます。アプリの中のブラウザ（LINE など）と Safari・Chrome では、保存が別になることがあり、同じ人が新しい端末に見えることがあります。いつも使うブラウザでリンクを開いてください。招待のリンクには、LINE にいつものブラウザで開かせる印を付けています。iPhone のホーム画面に置いたアプリも、Safari とは保存が別です。アプリで入るときは、招待の文をコピーして、アプリの欄に貼ってください。
 - **番組が消えることがあります。** すべての端末から消え、サーバーも部屋を忘れたら、その番組はなくなります。
 - **戻った番組は、本物かどうか確かめられません。** 本棚から戻った番組も同じ検査を通しますが、署名がないので、部屋の人が作り直したものと見分けられません。「端末から戻した」の印をつけています。
 - **「つぎに会う日」は、最初に選んだ人の値が出ます。**

@@ -3,7 +3,17 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>ちゃのま</title>
+  <title>ちゃのま｜夜7時の、かぞくニュース</title>
+  <meta name="description" content="家族が昼に書いた一言を、夜7時に昭和のテレビ番組のように流す、無料のアプリです。会員登録はいりません。">
+  <!-- X や LINE にアドレスを貼ったときに出る、題と絵。絵のアドレスは、https から書かないと読まれない -->
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="ちゃのま">
+  <meta property="og:title" content="ちゃのま｜夜7時の、かぞくニュース">
+  <meta property="og:description" content="家族が昼に書いた一言を、夜7時に昭和のテレビ番組のように流す、無料のアプリです。会員登録はいりません。">
+  <meta property="og:url" content="https://chanoma-ynihility.onrender.com/">
+  <meta property="og:image" content="https://chanoma-ynihility.onrender.com/icon-512.png">
+  <meta name="twitter:card" content="summary">
+  <link rel="icon" href="/icon-192.png">
   <!-- 自分のサーバーのスクリプトだけを動かす。万一 HTML が紛れ込んでも、外へ送ったり別のスクリプトを動かしたりできない -->
   <!-- manifest-src・worker-src・img-src は、ホーム画面に置くための部品（manifest、Service Worker、アイコン）を自分のサーバーからだけ読むため -->
   <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; font-src 'self'; connect-src 'self'; img-src 'self'; manifest-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'">
@@ -1348,6 +1358,9 @@
       animation: ts-grow 0.45s 2.35s ease-out both;
     }
     @keyframes ts-grow { from { transform: scaleX(0); } }
+    /* ブラウザが古いなどで app.js が動かないと、「はじめる」を押しても何も起きない。スクリプトに頼らず、しばらくしてから案内を出す */
+    .title-screen .ts-help { margin: 0; padding: 0 var(--gap-4); font-size: 18px; line-height: 1.6; text-align: center; color: var(--ink); animation: ts-help 0.4s 12s ease-out both; }
+    @keyframes ts-help { from { visibility: hidden; opacity: 0; } }
     .title-screen button.primary { animation: ts-fade 0.4s 2.6s ease-out both; }
     @keyframes ts-fade { from { opacity: 0; transform: translateY(12px); } }
 
@@ -1361,6 +1374,9 @@
       .spark-burst { display: none; }
       button:active, button[aria-pressed="true"], #evening:active, button.primary:active { transform: none; }
     }
+    .note a, .site-foot a { color: var(--shu-text); }
+    .site-foot { margin: var(--gap-5) auto; text-align: center; }
+    .site-foot a { display: inline-block; padding: var(--gap-3) var(--gap-5); background: var(--paper); border: 3px solid var(--ink); border-radius: 8px; }
     [hidden] { display: none !important; }
   </style>
 </head>
@@ -1372,6 +1388,7 @@
     <p class="ts-sub" aria-hidden="true"><span class="ts-banner">夜7時の</span><span class="ts-tiles"><span>か</span><span>ぞ</span><span>く</span><span>ニ</span><span>ュ</span><span>ー</span><span>ス</span></span></p>
     <div class="ts-stripe" aria-hidden="true"></div>
     <button id="title-start" class="primary" type="button">はじめる</button>
+    <p class="ts-help">押しても始まらないときは、ページを開き直すか、<span class="nw">スマホやブラウザを</span><span class="nw">新しくしてください。</span></p>
   </div>
 
   <header>
@@ -1414,7 +1431,7 @@
       </div>
       <div class="row"><button id="room-create" type="button">新しく部屋を作る</button></div>
     </div>
-    <p id="room-notice" class="note" hidden>この部屋のことばは、ちゃのまのサーバーと Claude に送られます。投稿は翌朝に部屋から消えます。番組になった分は、投稿の文ごと、部屋が使われるあいだ残ります。</p>
+    <p id="room-notice" class="note" hidden>この部屋のことばは、ちゃのまのサーバーと Claude に送られます。投稿は翌朝に部屋から消えます。番組になった分は、投稿の文ごと、部屋が使われるあいだ残ります。部屋を作るか入る前に、<a href="/about#privacy">データの扱い</a>と<a href="/about#terms">利用のきまり</a>を読んでください。</p>
     <div role="status"><p id="room-msg" class="msg" hidden></p></div>
     <!-- 共有もコピーもできないときだけ、招待のリンクをここに出す（手でコピーしてもらう） -->
     <input id="room-link" type="text" readonly hidden aria-label="招待のリンク">
@@ -1557,6 +1574,8 @@
       </section>
     </section>
   </main>
+
+  <footer class="site-foot"><a href="/about">使い方と決まりごと</a></footer>
 
   <script type="module" src="app.js"></script>
 </body>

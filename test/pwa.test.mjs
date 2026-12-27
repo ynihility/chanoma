@@ -126,6 +126,15 @@ test('サーバー: manifest・Service Worker・アイコン・控えるファ�
     assert.match(html, /<link rel="manifest" href="\/manifest.webmanifest">/);
     assert.match(html, /manifest-src 'self'/);
     assert.match(html, /worker-src 'self'/);
+
+    // 使い方と決まりごとのページが開けて、画面から行ける。スクリプトは使わない
+    assert.match(html, /href="\/about"/);
+    const about = await get('/about');
+    assert.equal(about.status, 200);
+    assert.match(about.type, /^text\/html/);
+    const aboutHtml = about.body.toString('utf8');
+    for (const id of ['howto', 'devices', 'privacy', 'terms', 'contact']) assert.match(aboutHtml, new RegExp(`<h2 id="${id}"`));
+    assert.doesNotMatch(aboutHtml, /<script/);
   } finally {
     child.kill();
   }

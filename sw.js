@@ -9,6 +9,7 @@ const CACHE = 'chanoma-v1';
 // 入れたときに控えておくファイル。server.mjs の STATIC_FILES にあるものだけを並べる
 const SHELL = [
   '/',
+  '/about',
   '/app.js',
   '/safe.js',
   '/sound.js',

@@ -35,6 +35,8 @@ const SYSTEM_PROMPT = await readFile(path.join(ROOT, 'prompt.txt'), 'utf8');
 const STATIC_FILES = {
   '/': ['index.html', 'text/html; charset=utf-8'],
   '/index.html': ['index.html', 'text/html; charset=utf-8'],
+  // 使い方・プライバシーポリシー・利用のきまり・問い合わせ先
+  '/about': ['about.html', 'text/html; charset=utf-8'],
   '/app.js': ['app.js', 'text/javascript; charset=utf-8'],
   '/safe.js': ['safe.js', 'text/javascript; charset=utf-8'],
   '/sound.js': ['sound.js', 'text/javascript; charset=utf-8'],
@@ -630,6 +632,8 @@ async function loadSaved() {
     } catch (err) {
       if (i >= waits.length) {
         console.log('[store] 保存してある部屋を読めないので、起動をやめます');
+        // 通信の後片づけの途中で止めると、Windows の Node が異常終了し、終了コードが変わることがあるので、少し待つ
+        await new Promise((r) => setTimeout(r, 200));
         process.exit(1);
       }
       await new Promise((r) => setTimeout(r, waits[i]));
